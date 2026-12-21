@@ -81,7 +81,7 @@ fn auto_profile_requires_unique_keywords_and_readable_evidence() {
     let contract=OcrProfile{id:"contract".into(),keywords:vec!["采购合同".into(),"采购合同".into()," ".into()],..Default::default()};
     let quote=OcrProfile{id:"quote".into(),keywords:vec!["报价单".into()],..Default::default()};
     let profiles=vec![contract,quote];
-    let line=|text:&str,score:f64|OcrLine{text:text.into(),score,page:1,r#box:vec![],page_size:None};
+    let line=|text:&str,score:f64|OcrLine{text:text.into(),score,page:1,..Default::default()};
     assert_eq!(rules::match_profile(&profiles,&[line("采购合同",0.99)]).unwrap().id,"contract");
     assert!(rules::match_profile(&profiles,&[line("采购合同 报价单",0.99)]).is_none());
     assert!(rules::match_profile(&profiles,&[line("采购合同",0.2)]).is_none());
@@ -91,7 +91,7 @@ fn auto_profile_requires_unique_keywords_and_readable_evidence() {
 #[test]
 fn auto_profile_normalizes_only_within_a_line() {
     let profiles=vec![OcrProfile{keywords:vec!["报价单".into(),"Quotation".into()],..Default::default()}];
-    let line=|text:&str,page:u32|OcrLine{text:text.into(),score:0.99,page,r#box:vec![],page_size:None};
+    let line=|text:&str,page:u32|OcrLine{text:text.into(),score:0.99,page,..Default::default()};
     assert!(rules::match_profile(&profiles,&[line("报 价　单",1)]).is_some());
     assert!(rules::match_profile(&profiles,&[line("Ｑｕｏｔａｔｉｏｎ",1)]).is_some());
     assert!(rules::match_profile(&profiles,&[line("报",1),line("价单",1)]).is_none());
@@ -107,7 +107,7 @@ fn auto_profile_diagnostics_explain_filtering_ties_and_missing_keywords() {
     let strict=OcrProfile{id:"strict".into(),threshold:0.95,..quote.clone()};
     let no_keywords=OcrProfile{id:"name-only".into(),name:"报价单".into(),..Default::default()};
     let profiles=vec![quote,strict,no_keywords.clone()];
-    let line=|score:f64|OcrLine{text:"报 价 单".into(),score,page:1,r#box:vec![],page_size:None};
+    let line=|score:f64|OcrLine{text:"报 价 单".into(),score,page:1,..Default::default()};
     let (selected,diagnostic)=rules::diagnose_profile_match(&profiles,&[line(0.85)]);
     assert_eq!(selected.unwrap().id,"quote");
     assert_eq!(diagnostic.outcome,"matched");
@@ -137,7 +137,7 @@ fn auto_profile_import_and_diagnostics_roundtrip_keep_match_inputs() {
     let profiles=ocr_import_profiles("templates:\n  - name: 报价单\n    match_keywords: [报价单]\n    fields: []\n".into()).unwrap();
     let imported=ocr_import_profiles(serde_json::to_string(&profiles).unwrap()).unwrap();
     assert_eq!(imported[0].keywords,vec!["报价单"]);
-    let lines=vec![OcrLine{text:"报价单".into(),score:0.99,page:1,r#box:vec![],page_size:None}];
+    let lines=vec![OcrLine{text:"报价单".into(),score:0.99,page:1,..Default::default()}];
     let (_,matched)=rules::diagnose_profile_match(&imported,&lines);
     let diag=OcrFileDiagnostics{profile_match:Some(matched),..Default::default()};
     let saved=serde_json::to_value(&diag).unwrap();

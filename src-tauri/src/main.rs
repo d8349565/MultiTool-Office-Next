@@ -30,6 +30,7 @@ mod ocr;
 mod file_preview;
 mod shortcuts;
 mod workspace_rename;
+mod workspace_drop;
 mod todo_reminders;
 use std::{collections::HashMap, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool,Ordering}},time::Instant};
 use serde_json::{json,Value};
@@ -227,10 +228,16 @@ fn show_main_window(app:&tauri::AppHandle){
 }
 fn main(){
     tauri::Builder::default()
+        .manage(workspace_drop::PendingDrop::default())
         // 必须先拦截重复启动，避免再次初始化索引、提醒和托盘。
         .plugin(tauri_plugin_single_instance::init(|app,_,_|show_main_window(app)))
         .plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_clipboard_manager::init())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                if window.label() == "main" {
+                    window.state::<workspace_drop::PendingDrop>().record(paths);
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     // 关闭窗口保留后台提醒；托盘菜单的“退出”结束程序。
@@ -270,6 +277,6 @@ fn main(){
             let mut tray=tauri::tray::TrayIconBuilder::new().tooltip("工作台 · 待办提醒在后台运行").menu(&menu).on_menu_event(|app,event|match event.id.as_ref(){"show"=>show_main_window(app),"quit"=>app.exit(0),_=>{}});
             if let Some(icon)=app.default_window_icon(){tray=tray.icon(icon.clone());}tray.build(app)?;Ok(())
         })
-        .invoke_handler(tauri::generate_handler![network::network_status,network::network_decide,network::network_local_mode,network::network_revoke,network::network_clear_activity,network::setup_progress,network::service_status,tavily::tavily_test_connection,web_search::search_test_connection,file_preview::file_preview,file_preview::cancel_file_preview,workspace_rename::workspace_rename_preview,workspace_rename::workspace_rename_apply,workspace_rename::workspace_rename_history,model_profiles::model_test,model_profiles::model_profile_add,model_profiles::model_profile_update,model_profiles::model_profile_activate,pi_runtime::pi_step,bootstrap,assistant_documents,save_assistant_document,open_web_url,list_dirs,locate_entry,search,index_status,reindex,save_settings,global_shortcut_registered,import_settings,export_settings,decide_proposal,set_key,open_path,drag_file,reveal_paths,launch,reveal_launcher,assistant_workspace,assistant_workspace::assistant_workspace_set,assistant_workspace::assistant_workspace_revoke,assistant_workspace::assistant_workspace_disable_interactive,assistant_workspace::assistant_workspace_prepare,assistant_workspace::assistant_workspace_confirm,assistant_workspace::assistant_workspace_audit,assistant_workspace::assistant_workspace_pending,assistant_workspace::assistant_workspace_decide,open_report,cancel_task,task_status,assistant_context,delete_assistant_session,assistant_budget_proposal,ai_task,get_todos,save_todos,get_todo_reminder_status,todo_ai_assist,ocr::diagnostic_share::ocr_diagnostic_preview,ocr::assistant::ocr_get_proposal,ocr::assistant::ocr_decide_proposal,ocr::ocr_bootstrap,ocr::ocr_preview_sample,ocr::ocr_save_profile,ocr::ocr_delete_profile,ocr::ocr_import_profiles,ocr::ocr_generate_profile,ocr::ocr_import_files,ocr::ocr_get_task,ocr::ocr_get_task_progress,ocr::ocr_start_task,ocr::ocr_resume_workflow,ocr::ocr_cancel_task,ocr::ocr_delete_task,ocr::ocr_clear_completed_tasks,ocr::ocr_clear_completed_results,ocr::ocr_update_result,ocr::ocr_preview_rename,ocr::ocr_apply_rename,ocr::ocr_export,ocr::ocr_open_file,ocr::ocr_export_profile,ocr::ocr_export_profiles])
+        .invoke_handler(tauri::generate_handler![network::network_status,network::network_decide,network::network_local_mode,network::network_revoke,network::network_clear_activity,network::setup_progress,network::service_status,tavily::tavily_test_connection,web_search::search_test_connection,file_preview::file_preview,file_preview::cancel_file_preview,workspace_rename::workspace_rename_preview,workspace_rename::workspace_rename_apply,workspace_rename::workspace_rename_history,model_profiles::model_test,model_profiles::model_profile_add,model_profiles::model_profile_update,model_profiles::model_profile_activate,pi_runtime::pi_step,bootstrap,assistant_documents,save_assistant_document,open_web_url,list_dirs,locate_entry,search,index_status,reindex,save_settings,global_shortcut_registered,import_settings,export_settings,decide_proposal,set_key,open_path,drag_file,workspace_drop::copy_dropped_files,reveal_paths,launch,reveal_launcher,assistant_workspace,assistant_workspace::assistant_workspace_set,assistant_workspace::assistant_workspace_revoke,assistant_workspace::assistant_workspace_disable_interactive,assistant_workspace::assistant_workspace_prepare,assistant_workspace::assistant_workspace_confirm,assistant_workspace::assistant_workspace_audit,assistant_workspace::assistant_workspace_pending,assistant_workspace::assistant_workspace_decide,open_report,cancel_task,task_status,assistant_context,delete_assistant_session,assistant_budget_proposal,ai_task,get_todos,save_todos,get_todo_reminder_status,todo_ai_assist,ocr::diagnostic_share::ocr_diagnostic_preview,ocr::assistant::ocr_get_proposal,ocr::assistant::ocr_decide_proposal,ocr::ocr_bootstrap,ocr::ocr_preview_sample,ocr::ocr_save_profile,ocr::ocr_delete_profile,ocr::ocr_import_profiles,ocr::ocr_generate_profile,ocr::ocr_import_files,ocr::ocr_get_task,ocr::ocr_get_task_progress,ocr::ocr_start_task,ocr::ocr_resume_workflow,ocr::ocr_cancel_task,ocr::ocr_delete_task,ocr::ocr_clear_completed_tasks,ocr::ocr_clear_completed_results,ocr::ocr_update_result,ocr::ocr_preview_rename,ocr::ocr_apply_rename,ocr::ocr_export,ocr::ocr_open_file,ocr::ocr_export_profile,ocr::ocr_export_profiles])
         .run(tauri::generate_context!()).expect("MultiTool Office failed to start");
 }

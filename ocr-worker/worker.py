@@ -13,10 +13,71 @@ import time
 import io
 import base64
 import math
+import hashlib
+from collections import OrderedDict
+from pdf_ocr import TextPage, read_rows, read_text, scan_angle, text_layout
 
 PROTOCOL = 1
 MAX_PIXELS = 24_000_000
 _protocol_output = None
+
+
+def preferred_cpu_sets(records):
+    """Return soft CPU set IDs only for an unreserved hybrid processor group."""
+    import struct
+    entries = []
+    position = 0
+    while position < len(records):
+        if len(records)-position < 8:
+            return []
+        size, kind = struct.unpack_from("<II", records, position)
+        if not 8 <= size <= len(records)-position:
+            return []
+        if kind == 0:  # SYSTEM_CPU_SET_INFORMATION.CpuSet
+            if size < 20:
+                return []
+            cpu_id, group, core, performance, flags = struct.unpack_from("<IHxB2xBB", records, position+8)
+            if group != 0 or flags & 2:
+                return []
+            entries.append((performance, core, cpu_id))
+        position += size
+    levels = {level for level, _, _ in entries}
+    if len(levels) < 2:
+        return []
+    top = max(levels)
+    if len({core for level, core, _ in entries if level == top}) < 4:
+        return []
+    return [cpu for level, _, cpu in entries if level == top]
+
+
+def prefer_fast_cores():
+    """Hint only the OCR child. Keep user affinity and existing CPU sets intact."""
+    if sys.platform != "win32":
+        return
+    import ctypes as c
+    try:
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        process = c.c_void_p(-1)  # GetCurrentProcess pseudo-handle
+        allowed, system = c.c_size_t(), c.c_size_t()
+        if (not kernel.GetProcessAffinityMask(process, c.byref(allowed), c.byref(system))
+                or allowed.value != system.value):
+            return
+        count = c.c_uint32()
+        if not kernel.GetProcessDefaultCpuSets(process, None, 0, c.byref(count)) or count.value:
+            return
+        length = c.c_uint32()
+        query = kernel.GetSystemCpuSetInformation
+        query(None, 0, c.byref(length), process, 0)
+        if not 0 < length.value <= 1024*1024:
+            return
+        data = c.create_string_buffer(length.value)
+        if not query(data, len(data), c.byref(length), process, 0):
+            return
+        ids = preferred_cpu_sets(data.raw[:length.value])
+        if ids:
+            kernel.SetProcessDefaultCpuSets(process, (c.c_uint32 * len(ids))(*ids), len(ids))
+    except (AttributeError, OSError):
+        pass  # Older Windows versions retain the default scheduler.
 
 
 def worker_options(arguments):
@@ -26,6 +87,7 @@ def worker_options(arguments):
     threads.add_argument("--shared-cpu", dest="inference_threads", action="store_const",
                          const=1, help=argparse.SUPPRESS)  # Older desktop builds.
     parser.add_argument("--reuse-rec-memory", action="store_true")
+    parser.add_argument("--parallel-batch", action="store_true")
     return parser.parse_args(arguments)
 
 
@@ -96,8 +158,46 @@ def rgb_image(image):
         image.close()
 
 
-def images(path, spec, dpi, skip, regions=None, metadata=None):
-    from PIL import Image, ImageOps
+def prepare_pdf(page, number, scale, regions, get_engine, prefer_text):
+    import pypdfium2 as pdfium
+
+    layout = None
+    try:
+        layout = text_layout(page, scale)
+        if layout and prefer_text:
+            text = read_text(page, number, layout, regions, region_boxes)
+            if text:
+                return text
+    except (pdfium.PdfiumError, UnicodeError, ValueError, OverflowError):
+        # Text decoding is an optimization. Malformed runs must still have a pixel path.
+        pass
+    bitmap = page.render(scale=scale, rotation=(-layout[0]) % 360 if layout else 0)
+    try:
+        angle, fast_detection, certain = (layout[0], False, True) if layout else scan_angle(bitmap, scale, get_engine)
+        quarter = round(angle / 90) * 90
+        image = rgb_image(bitmap.to_pil())
+    finally:
+        bitmap.close()
+    if not layout and quarter % 360:
+        try:
+            corrected = image.rotate(quarter, expand=True)
+        finally:
+            image.close()
+        image = corrected
+    if angle != quarter:
+        try:
+            from pdf_ocr import deskew
+            corrected = deskew(image, angle-quarter, MAX_PIXELS)
+        finally:
+            image.close()
+        image = corrected
+    image.info["rotation"] = angle
+    image.info["fastDetection"] = fast_detection
+    image.info["orientationUncertain"] = not certain
+    return image
+
+
+def images(path, spec, dpi, skip, regions=None, metadata=None, *, get_engine=None, prefer_text=False):
     if isinstance(path, bytes) or path.suffix.lower() == ".pdf":
         import pypdfium2 as pdfium
         doc = pdfium.PdfDocument(path if isinstance(path, bytes) else str(path))
@@ -112,6 +212,9 @@ def images(path, spec, dpi, skip, regions=None, metadata=None):
                     scale = dpi / 72
                     if page.get_width() * page.get_height() * scale * scale > MAX_PIXELS:
                         raise ValueError("页面过大，请降低渲染 DPI")
+                    if get_engine is not None:
+                        yield index + 1, prepare_pdf(page, index + 1, scale, regions or [], get_engine, prefer_text)
+                        continue
                     bitmap = page.render(scale=scale)
                     try:
                         yield index + 1, rgb_image(bitmap.to_pil())
@@ -122,6 +225,7 @@ def images(path, spec, dpi, skip, regions=None, metadata=None):
         finally:
             doc.close()
     else:
+        from PIL import Image, ImageOps
         with Image.open(path) as source:
             if metadata is not None:
                 metadata["pageCount"] = getattr(source, "n_frames", 1)
@@ -139,45 +243,101 @@ def timed_images(iterator, timings):
     with contextlib.closing(iterator):
         while True:
             started = time.monotonic()
+            previous_load = timings["modelLoadMs"]
             try:
                 item = next(iterator)
             except StopIteration:
                 return
             finally:
-                timings["renderMs"] += (time.monotonic() - started) * 1000
+                timings["renderMs"] += (time.monotonic() - started) * 1000 - (timings["modelLoadMs"] - previous_load)
             yield item
 
 
-def recognize_images(engine, iterator, regions, request_id, timings, np):
+def recognize_images(get_engine, iterator, regions, request_id, timings, fast_regions, fast_pages):
     for number, image in iterator:
         started = time.monotonic()
-        try:
-            lines = []
-            seen = set()
-            for left, top, right, bottom in region_boxes(regions, number, image.width, image.height):
-                crop = image if (left, top, right, bottom) == (0, 0, image.width, image.height) else image.crop((left, top, right, bottom))
-                try:
-                    with contextlib.redirect_stdout(sys.stderr):
-                        infer_started = time.monotonic()
-                        result, stages = engine(np.asarray(crop))
-                        timings["inferenceMs"] += (time.monotonic() - infer_started) * 1000
-                    if stages is not None:
-                        for key, seconds in zip(("detectMs", "classifyMs", "recognizeMs"), stages):
-                            timings[key] += seconds * 1000
-                    for box, text, score in result or []:
-                        points = [[float(x)+left, float(y)+top] for x, y in box]
-                        key = (str(text).strip(), tuple(round(v/5) for p in points for v in p))
-                        if key[0] and key not in seen:
-                            seen.add(key)
-                            lines.append(dict(text=key[0], page=number, score=float(score), box=points, page_size=[image.width, image.height]))
-                finally:
-                    if crop is not image:
-                        crop.close()
-            lines.sort(key=lambda line: (sum(p[1] for p in line["box"]) // 60, sum(p[0] for p in line["box"])))
-            emit(request_id, "page", lines=lines, page=number, elapsedMs=round((time.monotonic() - started) * 1000))
-            timings["pagesProcessed"] += 1
-        finally:
-            image.close()
+        native = isinstance(image, TextPage)
+        angle = image.rotation if native else image.info.get("rotation", 0)
+        if angle:
+            timings["rotatedPages"] += 1
+        if native:
+            timings["textPages"] += 1
+            lines = image.lines
+        else:
+            try:
+                limit = None
+                uncertain = image.info.get("orientationUncertain", False)
+                if regions and fast_regions and not uncertain:
+                    limit = 576
+                elif not regions and fast_pages and image.info.get("fastDetection") and max(image.size) > 960:
+                    limit = 960
+                    timings["fastPages"] += 1
+                lines = recognize_page(get_engine(), number, image, regions, timings, limit)
+                if uncertain:
+                    for line in lines:
+                        line["orientation_uncertain"] = True
+            finally:
+                image.close()
+        lines.sort(key=lambda line: (sum(p[1] for p in line["box"]) // 60, sum(p[0] for p in line["box"])))
+        emit(request_id, "page", lines=lines, page=number, rotation=angle, source="text" if native else "ocr",
+             elapsedMs=round((time.monotonic() - started) * 1000))
+        timings["pagesProcessed"] += 1
+
+
+def infer_crop(engine, crop, timings, limit, try_rows):
+    import numpy as np
+    pixels = np.asarray(crop)
+    # Identical pixels only, never cache by file name or OCR confidence.
+    key = (pixels.shape, limit, try_rows, hashlib.sha256(pixels).digest())
+    cache = engine.crop_cache
+    if key in cache:
+        cache.move_to_end(key)
+        return cache[key]
+    with contextlib.redirect_stdout(sys.stderr):
+        infer_started = time.perf_counter()
+        stages = None
+        result = read_rows(engine, pixels, timings) if try_rows else None
+        if result is None:
+            result, stages = engine(pixels)
+        timings["inferenceMs"] += (time.perf_counter() - infer_started) * 1000
+    if stages is not None:
+        for stage, seconds in zip(("detectMs", "classifyMs", "recognizeMs"), stages):
+            timings[stage] += seconds * 1000
+    if result and len(result) <= 128:
+        if len(cache) >= 64:
+            cache.popitem(last=False)
+        cache[key] = result
+    return result
+
+
+def recognize_page(engine, number, image, regions, timings, limit):
+    normal_preprocess = engine.text_det.get_preprocess
+    try:
+        if limit:
+            # Only resize the locator input. Read the text from the original resolution.
+            from rapidocr_onnxruntime.ch_ppocr_det.utils import DetPreProcess
+            engine.text_det.get_preprocess = lambda _: DetPreProcess(limit, "max", engine.text_det.mean, engine.text_det.std)
+        lines = []
+        seen = set()
+        # Freeform selection needs the detector's original spacing and boundaries.
+        try_rows = (limit is not None and image.info.get("fastDetection", False)
+                    and all(r.get("fieldKey") for r in regions))
+        for left, top, right, bottom in region_boxes(regions, number, image.width, image.height):
+            crop = image if (left, top, right, bottom) == (0, 0, image.width, image.height) else image.crop((left, top, right, bottom))
+            try:
+                result = infer_crop(engine, crop, timings, limit, try_rows)
+                for box, text, score in result or []:
+                    points = [[float(x)+left, float(y)+top] for x, y in box]
+                    key = (str(text).strip(), tuple(round(v/5) for p in points for v in p))
+                    if key[0] and key not in seen:
+                        seen.add(key)
+                        lines.append(dict(text=key[0], page=number, score=float(score), box=points, page_size=[image.width, image.height]))
+            finally:
+                if crop is not image:
+                    crop.close()
+        return lines
+    finally:
+        engine.text_det.get_preprocess = normal_preprocess
 
 
 def create_engine(reuse_recognition_memory, inference_threads=2):
@@ -187,7 +347,9 @@ def create_engine(reuse_recognition_memory, inference_threads=2):
     cv2.setNumThreads(1)
     options = dict(intra_op_num_threads=inference_threads, inter_op_num_threads=1)
     if not reuse_recognition_memory:
-        return RapidOCR(**options)
+        engine = RapidOCR(**options)
+        engine.crop_cache = OrderedDict()
+        return engine
 
     # The pinned RapidOCR 1.4.4 disables the CPU arena in all three stages.
     # Its recognizer constructs this session during initialization. Keep its
@@ -206,16 +368,31 @@ def create_engine(reuse_recognition_memory, inference_threads=2):
     # to construction so detection, previews and later engines keep their own settings.
     text_recognize.OrtInferSession = RecognitionSession
     try:
-        return RapidOCR(**options)
+        engine = RapidOCR(**options)
+        engine.crop_cache = OrderedDict()
+        return engine
     finally:
         text_recognize.OrtInferSession = original_session
 
 
-def main(inference_threads=2, reuse_recognition_memory=False):
+def main(inference_threads=2, reuse_recognition_memory=False, parallel_batch=False):
     os.environ["OMP_NUM_THREADS"] = str(inference_threads)
     os.environ["OPENBLAS_NUM_THREADS"] = str(inference_threads)
     # Imports/init can be noisy: keep stdout exclusively for the wire protocol.
     engine = None
+
+    def get_engine():
+        nonlocal engine
+        if engine is None:
+            start_load = time.monotonic()
+            if parallel_batch:
+                prefer_fast_cores()
+            with contextlib.redirect_stdout(sys.stderr):
+                engine = create_engine(reuse_recognition_memory, inference_threads)
+            if timings is not None:
+                timings["modelLoadMs"] += (time.monotonic() - start_load) * 1000
+        return engine
+
     for raw in sys.stdin:
         request_id = ""
         timings = None
@@ -244,46 +421,31 @@ def main(inference_threads=2, reuse_recognition_memory=False):
             if not 100 <= dpi <= 400:
                 raise ValueError("DPI 超出范围")
             if request["op"] == "preview":
-                preview_pages = images(path, request["pages"], 100, set())
+                preview_pages = images(path, request["pages"], 100, set(), get_engine=get_engine)
                 try:
                     number, image = next(preview_pages)
                     try:
                         image.thumbnail((1280, 1280))
                         output = io.BytesIO()
                         image.save(output, format="PNG")
-                        emit(request_id, "preview", image="data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii"), page=number)
+                        emit(request_id, "preview", image="data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii"),
+                             page=number, rotation=image.info.get("rotation", 0))
                     finally:
                         image.close()
                 finally:
                     preview_pages.close()
                 continue
-            started = time.monotonic()
             cpu_started = time.process_time()
             timings = dict(modelLoadMs=0, renderMs=0, inferenceMs=0, detectMs=0,
-                           classifyMs=0, recognizeMs=0, workerCpuMs=0, pagesProcessed=0, requests=1)
-            with contextlib.redirect_stdout(sys.stderr):
-                import numpy as np
-                if engine is None:
-                    # The pinned wheel includes all ONNX model files; no downloads.
-                    engine = create_engine(reuse_recognition_memory, inference_threads)
-            timings["modelLoadMs"] = (time.monotonic() - started) * 1000
-            session_options = engine.text_rec.session.session.get_session_options()
-            emit(request_id, "ready", loadMs=round(timings["modelLoadMs"]),
-                 inferenceThreads=session_options.intra_op_num_threads,
-                 reuseRecognitionMemory=session_options.enable_cpu_mem_arena)
+                           classifyMs=0, recognizeMs=0, workerCpuMs=0, pagesProcessed=0, requests=1,
+                           rotatedPages=0, textPages=0, fastPages=0)
+            emit(request_id, "ready", inferenceThreads=inference_threads, reuseRecognitionMemory=reuse_recognition_memory)
             regions = request.get("regions", [])
-            iterator = timed_images(images(path, request["pages"], dpi, set(request.get("skip", [])), regions), timings)
-            normal_preprocess = engine.text_det.get_preprocess
-            try:
-                if regions and request.get("fastRegions", False):
-                    # Only locate text on a smaller image. RapidOCR maps boxes back
-                    # before cropping the unchanged image for direction/recognition.
-                    from rapidocr_onnxruntime.ch_ppocr_det.utils import DetPreProcess
-                    engine.text_det.get_preprocess = lambda _: DetPreProcess(576, "max", engine.text_det.mean, engine.text_det.std)
-                with contextlib.closing(iterator):
-                    recognize_images(engine, iterator, regions, request_id, timings, np)
-            finally:
-                engine.text_det.get_preprocess = normal_preprocess
+            pages = images(path, request["pages"], dpi, set(request.get("skip", [])), regions,
+                           get_engine=get_engine, prefer_text=request.get("preferText", True))
+            with contextlib.closing(timed_images(pages, timings)) as iterator:
+                recognize_images(get_engine, iterator, regions, request_id, timings,
+                                 request.get("fastRegions", False), request.get("fastPages", False))
             timings["workerCpuMs"] = (time.process_time() - cpu_started) * 1000
             emit(request_id, "done", timings={key: round(value) for key, value in timings.items()})
         except Exception as error:
@@ -299,4 +461,4 @@ if __name__ == "__main__":
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     isolate_protocol_output()
-    main(options.inference_threads or 2, options.reuse_rec_memory)
+    main(options.inference_threads or 2, options.reuse_rec_memory, options.parallel_batch)

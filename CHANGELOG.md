@@ -1,5 +1,25 @@
 # 变更日志
 
+## v0.7.0 - 2026-12-21
+
+### Improvements
+
+- Drag files from Windows File Explorer onto the file list to copy them into the current folder. Drop onto a folder or breadcrumb to choose a different destination. Existing files stay intact and new copies get a number when names collide.
+- PDF recognition now checks each page's orientation and corrects sideways, upside-down and tilted scans before applying field boxes. The OCR preview uses the same orientation. Renaming leaves the PDF contents unchanged.
+- Batch naming can read text directly from simple PDFs and recognize clearly separated lines on scans. Complex layouts use image OCR. If page orientation is unclear and a field box lacks a matching label, the file goes to review before renaming.
+
+### 新功能与改进
+
+- 从资源管理器拖入文件，松开到文件列表即可复制到当前目录，也可以直接拖到文件夹或上方路径中的目录。同名副本自动加序号，原文件和已有文件都会保留。
+- PDF 识别会逐页判断方向，先摆正横放、倒置和倾斜的扫描页，再按画框提取字段。画框预览与正式识别使用同一方向，改名不改写 PDF 内容。
+- 批量命名可直接读取简单 PDF 的原文，清晰扫描件可逐行识别。复杂版式使用图像识别。若页面方向无法确认且画框内缺少匹配的字段标签，文件将留待复核。
+
+### Compatibility / 使用说明
+
+- Both the installer and the standalone edition include offline OCR and require Windows x64 and Microsoft Edge WebView2. Drag in individual files or multiple files together. Folder imports are skipped.
+- 安装版和免安装单文件版都包含离线 OCR，需要 Windows x64 和 Microsoft Edge WebView2。文件工作区支持一次拖入一个或多个普通文件，会跳过文件夹。
+- Application build / 应用构建版本 `2026.1221.2100`。
+
 ## v0.6.0 - 2026-11-25
 
 ### Improvements

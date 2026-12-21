@@ -22,8 +22,13 @@ impl Default for OcrProfile {fn default()->Self{Self{id:uuid::Uuid::new_v4().to_
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all="camelCase", deny_unknown_fields)]
 pub struct OcrRegion {pub page:u32,pub x:f64,pub y:f64,pub width:f64,pub height:f64,#[serde(default)] pub field_key:Option<String>}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OcrLine {pub text:String,pub page:u32,pub score:f64,pub r#box:Vec<Vec<f64>>,#[serde(default)] pub page_size:Option<[f64;2]>}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct OcrLine {
+    pub text:String,pub page:u32,pub score:f64,pub r#box:Vec<Vec<f64>>,
+    #[serde(default)] pub page_size:Option<[f64;2]>,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")] pub pdf_text:bool,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")] pub orientation_uncertain:bool,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OcrFieldResult {pub value:String,pub source:String,pub confidence:Option<f64>,pub evidence:Vec<usize>,pub review:bool}
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -56,6 +61,7 @@ pub struct OcrEngineTimings {
     pub model_load_ms:u64, pub render_ms:u64, pub inference_ms:u64,
     pub detect_ms:u64, pub classify_ms:u64, pub recognize_ms:u64,
     pub worker_cpu_ms:u64, pub pages_processed:u64, pub requests:u64,
+    pub text_pages:u64, pub rotated_pages:u64, pub fast_pages:u64,
 }
 impl OcrEngineTimings {
     pub fn add(&mut self, other:Self){
@@ -64,6 +70,8 @@ impl OcrEngineTimings {
         self.classify_ms+=other.classify_ms;self.recognize_ms+=other.recognize_ms;
         self.worker_cpu_ms+=other.worker_cpu_ms;self.pages_processed+=other.pages_processed;
         self.requests+=other.requests;
+        self.text_pages+=other.text_pages;self.rotated_pages+=other.rotated_pages;
+        self.fast_pages+=other.fast_pages;
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -72,6 +80,7 @@ pub struct OcrTimings {
     pub engine:Option<OcrEngineTimings>, pub inference_threads:Option<u8>, pub reuse_recognition_memory:bool, pub worker_start_ms:u64, pub fingerprint_ms:u64,
     pub profile_match_ms:u64, pub extract_ms:u64, pub reused_pages:u32,
     pub region_fast_path:bool, pub region_fallback:bool,
+    pub page_fallback:bool,
     pub classification_fast_path:bool, pub classification_fallback:bool,
     // The result cannot contain the duration of its own durable write. Live only.
     pub save_ms:Option<u64>,

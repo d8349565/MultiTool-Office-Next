@@ -44,6 +44,7 @@ Screenshots and GIFs come from existing app builds; some controls have changed i
 
 Keep several folder levels visible while moving through project or client folders.
 
+- Drop files from File Explorer onto the file list to copy them into the current folder. To choose a destination, drop on a folder or breadcrumb. During a global search, pick a specific folder. Original files stay in place and duplicate names get a number.
 - Search filenames across your configured working folders; narrow results by file extension, modification date, or path.
 - Filter folder names directly in the visible directory levels, within each level’s selected parent. The selected path stays visible; use × to clear the filter and restore the lists.
 - Clear file-search keywords with × while retaining other filters.
@@ -76,6 +77,8 @@ Word and PowerPoint first use an installed local Office, WPS, or LibreOffice eng
 Excel previews have row, column, and content limits and use cached formula values; `.xls` previews show cell values. Use the original application for editing.
 
 ### Offline OCR and batch renaming
+
+The region editor and OCR use the same upright PDF view. The app checks each page for rotation or skew before extracting fields and leaves the PDF itself unchanged. Simple text PDFs can be read directly. If a region cannot be matched reliably, review the proposed name before applying it.
 
 In OCR settings, select automatic concurrency or choose 1–8 files at once. Automatic mode processes scans one file at a time and reuses one model when the app has at most 8 logical CPUs, the machine has at most 8 GiB of RAM, or less than 6 GiB of RAM is available. In this mode, 4 logical CPUs use 2 inference threads and 8 use 4. Larger machines can process several files in parallel. The text recognizer reuses working memory when enough RAM is available. Renames follow the input order, and the file list shows elapsed time for the batch.
 

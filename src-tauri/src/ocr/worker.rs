@@ -6,6 +6,7 @@ use std::{io::{BufRead,BufReader,Write},path::Path,process::{Child,Command,Stdio
 pub(super) struct RecognitionSettings {
     pub inference_threads: u8,
     pub reuse_recognition_memory: bool,
+    pub parallel_batch: bool,
 }
 pub struct Worker{child:Child,input:std::process::ChildStdin,rx:mpsc::Receiver<Result<Value,String>>,pending_preview:Option<String>,pub(super) settings:RecognitionSettings}
 impl Worker{
@@ -52,12 +53,13 @@ impl Worker{
         Ok(v)
     }
     pub fn spawn(exe:&Path)->Result<Self,String>{
-        Self::spawn_for_batch(exe,RecognitionSettings{inference_threads:2,reuse_recognition_memory:false})
+        Self::spawn_for_batch(exe,RecognitionSettings{inference_threads:2,reuse_recognition_memory:false,parallel_batch:false})
     }
     pub(super) fn spawn_for_batch(exe:&Path,settings:RecognitionSettings)->Result<Self,String>{
         let mut command=Command::new(exe);
         command.arg("--inference-threads").arg(settings.inference_threads.to_string());
         if settings.reuse_recognition_memory{command.arg("--reuse-rec-memory");}
+        if settings.parallel_batch{command.arg("--parallel-batch");}
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
         let mut child=command.spawn().map_err(|e|format!("OCR 引擎启动失败：{e}"))?;
@@ -66,9 +68,15 @@ impl Worker{
         Ok(Self{child,input,rx,pending_preview:None,settings})
     }
     pub fn recognize(&mut self,path:&str,p:&OcrProfile,skip:&[u32],cancel:&AtomicBool,timings:&mut OcrTimings,fast_regions:bool,mut page:impl FnMut(Vec<OcrLine>)->Result<(),String>)->Result<(),String>{
-        // 用户画框即物理沙箱：完整下发用户圈选的区域，驱动底层执行图像物理切片，彻底阻断框外数据外泄并提升性能
-        let regions = p.regions.clone();
-        let id=uuid::Uuid::new_v4().to_string();let body=json!({"version":1,"op":"recognize","id":id,"path":path,"pages":p.pages,"dpi":p.dpi,"skip":skip,"regions":regions,"fastRegions":fast_regions});
+        // A retry keeps the same page and region boundaries, but bypasses both shortcuts.
+        let precise=timings.region_fallback||timings.page_fallback
+            ||(timings.classification_fallback&&p.fields.is_empty());
+        let fast_pages=!precise&&p.regions.is_empty()&&!p.fields.is_empty()
+            &&p.fields.iter().all(|f|!f.anchors.is_empty()&&!f.multiple)
+            &&Path::new(path).extension().is_some_and(|s|s.eq_ignore_ascii_case("pdf"));
+        let id=uuid::Uuid::new_v4().to_string();
+        let body=json!({"version":1,"op":"recognize","id":id,"path":path,"pages":p.pages,"dpi":p.dpi,
+            "skip":skip,"regions":p.regions,"fastRegions":fast_regions,"fastPages":fast_pages,"preferText":!precise});
         writeln!(self.input,"{body}").and_then(|_|self.input.flush()).map_err(|e|format!("OCR 输入管道错误：{e}"))?;
         let mut last=Instant::now();let started=Instant::now();
         loop{

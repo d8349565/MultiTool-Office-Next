@@ -144,7 +144,7 @@ impl Index {
         let replacement:HashSet<&str>=additions.iter().map(|e|e.path.as_str()).collect();
         let mut entries=self.entries.write().unwrap();entries.retain(|e| !replacement.contains(e.path.as_str()) && !removed.iter().any(|p|Path::new(&e.path).starts_with(p)));entries.extend_from_slice(additions);
     }
-    fn update(&self,paths:HashSet<PathBuf>) {
+    pub(crate) fn update(&self,paths:HashSet<PathBuf>) {
         let _mutation=self.mutation.lock().unwrap();
         self.cache.lock().unwrap().clear();let roots=self.roots.read().unwrap().clone();
         let paths=paths.into_iter().filter(|p|roots.iter().any(|r|within(p,r))).collect::<Vec<_>>();

@@ -395,10 +395,12 @@ impl OcrHardware {
     fn worker_settings(self, lane: usize, lanes: usize, budget_override: Option<usize>) -> worker::RecognitionSettings {
         let solo = self.solo_threads();
         let budget = budget_override.unwrap_or((self.logical_cpus / 3).max(solo));
-        let limit = if lanes == 1 && self.recommended_files() == 1 { solo } else { 2 };
+        // A single pending file can use the solo budget even on a multi-worker PC.
+        let limit = if lanes == 1 { solo } else { 2 };
         let share = budget / lanes + usize::from(lane < budget % lanes);
         worker::RecognitionSettings {
             inference_threads: share.clamp(1, limit) as u8,
+            parallel_batch: lanes > 1,
             // Allow one GiB per active model plus two GiB of headroom for the recognizer arena.
             reuse_recognition_memory: self.free_gib >= lanes as u64 + 2,
         }
@@ -452,9 +454,11 @@ fn recognize_file(file:&mut OcrFileResult, profiles:&[OcrProfile], exe:&Path,
             let mut first=first_page_probe(profiles);
             timings.classification_fast_path=!first.regions.is_empty();
             engine.as_mut().unwrap().recognize(&path,&first,&[],cancel,&mut timings,false,|lines|{file.lines.extend(lines);if file.lines.len()>50000{return Err("单文件超过 50000 行，请缩小页范围".into());}Ok(())})?;
-            if timings.classification_fast_path&&rules::diagnose_profile_match(profiles,&file.lines).0.is_none(){
+            let text_probe=timings.engine.as_ref().is_some_and(|t|t.text_pages>0);
+            if (timings.classification_fast_path||text_probe)
+                &&matches!(rules::diagnose_profile_match(profiles,&file.lines).1.outcome.as_str(),"no_match"|"no_text"|"low_confidence"){
                 timings.classification_fallback=true;first.regions.clear();file.lines.clear();
-                logs.push("首页上部未匹配，已回退完整首页探测".into());
+                logs.push("首页快速探测未匹配，已回退完整首页图像识别".into());
                 engine.as_mut().unwrap().recognize(&path,&first,&[],cancel,&mut timings,false,|lines|{file.lines.extend(lines);if file.lines.len()>50000{return Err("单文件超过 50000 行，请缩小页范围".into());}Ok(())})?;
             }
             if cancel.load(Ordering::Relaxed){return Err("任务已取消".into());}
@@ -487,25 +491,48 @@ fn recognize_file(file:&mut OcrFileResult, profiles:&[OcrProfile], exe:&Path,
         }
         let p=file.profile.clone().unwrap();
         timings.region_fast_path=can_use_fast_regions(&p);
+        let probe_text_pages=if reused_first_page{0}else{timings.engine.as_ref().map_or(0,|t|t.text_pages)};
         if !reused_first_page||p.pages.trim()!="1"{
             let skip=if reused_first_page{vec![1]}else{vec![]};
             let fast_regions=timings.region_fast_path;
             engine.as_mut().unwrap().recognize(&path,&p,&skip,cancel,&mut timings,fast_regions,|lines|{file.lines.extend(lines);if file.lines.len()>50000{return Err("单文件超过 50000 行，请缩小页范围".into());}Ok(())})?;
-            if fast_regions{
-                let (draft,_)=rules::extract(&file.lines,&p,&mut vec![]);
-                if file.lines.is_empty()||draft.values().any(|v|v.review||v.source=="missing"||v.value.trim().is_empty()){
-                    timings.region_fallback=true;file.lines.clear();
-                    logs.push("OCR 快速区域结果未通过字段检查，已回退原检测精度重新识别".into());
-                    engine.as_mut().unwrap().recognize(&path,&p,&[],cancel,&mut timings,false,|lines|{file.lines.extend(lines);if file.lines.len()>50000{return Err("单文件超过 50000 行，请缩小页范围".into());}Ok(())})?;
-                }else{logs.push("OCR 区域快速检测通过字段检查，方向判断与文字识别使用原清晰度裁片".into());}
-            }
         }
-        let ocr_elapsed=ocr_start.elapsed().as_millis() as u64;
+        if cancel.load(Ordering::Relaxed){return Err("任务已取消".into());}
+        let fast_pages=timings.engine.as_ref().is_some_and(|t|t.fast_pages>0||t.text_pages>probe_text_pages);
+        let mut field_logs=vec![];
+        let mut extract_start=Instant::now();
+        let (mut fields,mut decisions)=rules::extract(&file.lines,&p,&mut field_logs);
+        timings.extract_ms=extract_start.elapsed().as_millis() as u64;
+        // Field validation already distinguishes a required value from an optional blank.
+        let incomplete=file.lines.is_empty()||fields.values().any(|v|v.review);
+        let uncertain=timings.engine.as_ref().is_some_and(|t|t.fast_pages>0)
+            &&fields.values().any(|v|v.confidence.is_some_and(|score|score<0.90));
+        if (timings.region_fast_path||fast_pages)&&(incomplete||uncertain){
+            timings.region_fallback=timings.region_fast_path;
+            timings.page_fallback=fast_pages;
+            logs.push("快速提取未通过字段检查，已按原页码和画框以完整精度重新识别".into());
+            file.lines.clear();
+            engine.as_mut().unwrap().recognize(&path,&p,&[],cancel,&mut timings,false,|lines|{file.lines.extend(lines);if file.lines.len()>50000{return Err("单文件超过 50000 行，请缩小页范围".into());}Ok(())})?;
+            field_logs.clear();
+            extract_start=Instant::now();
+            (fields,decisions)=rules::extract(&file.lines,&p,&mut field_logs);
+            timings.extract_ms+=extract_start.elapsed().as_millis() as u64;
+        }else if timings.region_fast_path{
+            logs.push("OCR 区域快速提取通过字段检查".into());
+        }
+        if file.lines.iter().any(|l|l.orientation_uncertain){
+            logs.push("部分页面的方向无法确认，请核对画框位置和字段来源。".into());
+        }
+        if let Some(t)=&timings.engine{
+            if t.rotated_pages>0{logs.push("PDF 已按页摆正后提取，原文件内容未改动".into());}
+            if t.text_pages>probe_text_pages&&!timings.page_fallback{logs.push("已直接读取 PDF 可见文字，原文行分数表示直接提取，不是模型置信度".into());}
+        }
+        let ocr_elapsed=(ocr_start.elapsed().as_millis() as u64).saturating_sub(timings.extract_ms);
         logs.push(format!("OCR 文本识别完成，耗时 {}ms，提取到 {} 行文字",ocr_elapsed,file.lines.len()));
         if timed_fingerprint(&path,&mut timings)?!=file.fingerprint{return Err("文件在识别期间被修改，请重新识别".into());}
         if cancel.load(Ordering::Relaxed){return Err("任务已取消".into());}
-        let extract_start=Instant::now();
-        let (fields,decisions)=rules::extract(&file.lines,&p,&mut logs);
+        extract_start=Instant::now();
+        logs.extend(field_logs);
         file.fields=fields;
         file.proposed_name=rules::filename(&p,&file.fields,&file.path);
         file.status=if file.lines.is_empty()||file.fields.values().any(|v|v.review){"review"}else{"ready"}.into();
@@ -513,7 +540,7 @@ fn recognize_file(file:&mut OcrFileResult, profiles:&[OcrProfile], exe:&Path,
         logs.push(format!("处理完成，状态：{}",file.status));
         let profile_match=file.diagnostics.as_ref().and_then(|d|d.profile_match.clone());
         file.diagnostics=Some(OcrFileDiagnostics{ocr_lines_count:file.lines.len(),ocr_elapsed_ms:ocr_elapsed,decisions,logs,profile_match,timings:None});
-        timings.extract_ms=extract_start.elapsed().as_millis() as u64;
+        timings.extract_ms+=extract_start.elapsed().as_millis() as u64;
         Ok(())
     })();
     if let Err(e)=result{if should_reset_engine(&e){*engine=None;}file.error=e;file.status=if cancel.load(Ordering::Relaxed){"cancelled"}else{"failed"}.into();}

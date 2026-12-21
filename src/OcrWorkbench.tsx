@@ -97,7 +97,32 @@ export default function OcrWorkbench({visible,incoming,onConsumed,onDiagnose}:{v
     });
   },[incoming,importPaths,onConsumed]);
   useEffect(()=>{if(!desktop)return;let disposed=false;let cleanup:(()=>void)|undefined;void import('@tauri-apps/api/webviewWindow').then(async({getCurrentWebviewWindow})=>{const fn=await getCurrentWebviewWindow().onDragDropEvent(e=>{if(visible&&e.payload.type==='drop')void importPaths(e.payload.paths).catch(e=>setError(String(e)));});if(disposed)fn();else cleanup=fn;});return()=>{disposed=true;cleanup?.();};},[visible,importPaths]);
-  useEffect(()=>{let disposed=false;let unlisten:(()=>void)|undefined;let timer:ReturnType<typeof setTimeout>|undefined;const pending=new Set<string>();const update=(id:string)=>{pending.add(id);if(timer)return;timer=setTimeout(()=>{timer=undefined;const ids=[...pending];pending.clear();for(const taskId of ids)void refreshTask(taskId).catch(e=>setError(String(e)));},300);};if(desktop)void listen<{id:string;status:string}>('ocr-progress',event=>{if(tasksRef.current.some(t=>t.id===event.payload.id))update(event.payload.id);}).then(fn=>{if(disposed)fn();else unlisten=fn;});const poll=setInterval(()=>{for(const t of tasksRef.current.filter(active))update(t.id);},2000);return()=>{disposed=true;unlisten?.();clearInterval(poll);if(timer)clearTimeout(timer);};},[refreshTask]);
+  useEffect(()=>{
+    let disposed=false,unlisten:(()=>void)|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+    const pending=new Set<string>();
+    const flush=()=>{
+      timer=undefined;
+      for(const id of pending){
+        if(refreshingTasks.current.has(id))continue;
+        pending.delete(id);
+        void refreshTask(id).catch(e=>setError(String(e)));
+      }
+      // A completion event can arrive while a progress request is in flight.
+      if(pending.size)timer=setTimeout(flush,40);
+    };
+    const update=(id:string,finished=false)=>{
+      pending.add(id);
+      if(finished){
+        clearTimeout(timer);
+        flush();
+      }else if(!timer)timer=setTimeout(flush,300);
+    };
+    if(desktop)void listen<{id:string;status:string}>('ocr-progress',({payload})=>{
+      if(!disposed&&tasksRef.current.some(t=>t.id===payload.id))update(payload.id,!['running','queued'].includes(payload.status));
+    }).then(fn=>{if(disposed)fn();else unlisten=fn;});
+    const poll=setInterval(()=>{for(const t of tasksRef.current.filter(active))update(t.id);},2000);
+    return()=>{disposed=true;unlisten?.();clearInterval(poll);clearTimeout(timer);};
+  },[refreshTask]);
   async function pickFiles(directory:boolean){if(!desktop){await importPaths(['D:/演示工作区/单据示例/报价单/演示商品报价单-20251226.pdf','D:/演示工作区/单据示例/合同/演示年度采购合同-已签署.pdf','D:/演示工作区/单据示例/对账单/演示2025年11月对账单.pdf','D:/演示工作区/单据示例/送货单/演示商品送货单-20251229.jpg']);return;}const {open}=await import('@tauri-apps/plugin-dialog');const values=await open({directory,multiple:!directory,filters:directory?undefined:[{name:'PDF 与图片',extensions:['pdf','png','jpg','jpeg','bmp','tif','tiff']}]});if(values)await importPaths(Array.isArray(values)?values:[values]);}
   async function start(targetPaths?:string[],retryId?:string,retryFileIds?:string[],options?:OcrWorkflowOptions,chosenProfile=profileId){
     const toRun=targetPaths||paths;
@@ -453,9 +478,9 @@ function ResultDetail({file,disabled,onSave,onOpen,onClose,onDiagnose}:{file:Ocr
                   />
                   <div className="ocr-field-meta">
                     <span className={`ocr-source-tag ${v.source}`}>{labels[v.source]||v.source}</span>
-                    <span title={v.source==='local'?'此分数只表示 OCR 文字识别质量，不表示字段归属一定正确。':undefined}>
+                    <span title={v.source==='local'&&v.confidence!=null?'此分数只表示 OCR 文字识别质量，不表示字段归属一定正确。':undefined}>
                       {v.source==='local'
-                          ?(v.confidence===null?'本地规则':`OCR 文字置信度 ${(v.confidence*100).toFixed(0)}%`)
+                          ?(v.confidence===null?(v.evidence.length&&v.evidence.every(i=>file.lines[i]?.pdf_text)?'PDF 原文':'本地规则'):`OCR 文字置信度 ${(v.confidence*100).toFixed(0)}%`)
                           :(v.confidence===null?'':`置信度 ${(v.confidence*100).toFixed(0)}%`)}
                     </span>
                     {v.evidence.length>0&&<span>来源行: {v.evidence.map(i=>i+1).join('、')}</span>}
@@ -545,6 +570,10 @@ function ResultDetail({file,disabled,onSave,onOpen,onClose,onDiagnose}:{file:Ocr
               const ocrMs = diag?.ocrElapsedMs || 0;
               const otherMs = Math.max(0, totalElapsed - ocrMs);
               const ruleMs = diag?.timings?.extractMs;
+              const inferred=file.lines.filter(line=>!line.pdf_text);
+              const direct=file.lines.length-inferred.length;
+              const engine=diag?.timings?.engine;
+              const textOnly=!!engine?.textPages&&engine.textPages===engine.pagesProcessed;
               const ocrPct = Math.max(0, Math.min(100, Math.round((ocrMs / totalElapsed) * 100)));
               const otherPct = Math.max(0, 100 - ocrPct);
 
@@ -590,8 +619,10 @@ function ResultDetail({file,disabled,onSave,onOpen,onClose,onDiagnose}:{file:Ocr
                           ['字段提取与拟命名',diag.timings.extractMs],['结果保存（本次运行）',diag.timings.saveMs],
                         ] as const).map(([label,ms])=><div className="ocr-timing-metric-item" key={label}><span>{label}</span><strong>{ms==null?'未记录':`${ms}ms`}</strong></div>)}
                       </div>
-                      {diag.timings.engine&&<p className="muted">实际识别 {diag.timings.engine.pagesProcessed} 页 · 复用 {diag.timings.reusedPages} 页{diag.timings.inferenceThreads!=null&&` · 本文件使用 ${diag.timings.inferenceThreads} 个推理线程`} · OCR 进程累计 CPU 时间 {diag.timings.engine.workerCpuMs}ms</p>}
-                      {diag.timings.regionFastPath&&<p className="muted">{diag.timings.regionFallback?'区域快速检测后，因字段缺失或置信度不足，已按原检测精度重新识别。':'已使用区域快速检测；方向判断与文字识别保留原清晰度。'}</p>}
+                      {engine&&<p className="muted">累计处理 {engine.pagesProcessed} 页 · 复用 {diag.timings.reusedPages} 页{!textOnly&&diag.timings.inferenceThreads!=null&&` · 本文件使用 ${diag.timings.inferenceThreads} 个推理线程`} · OCR 进程累计 CPU 时间 {engine.workerCpuMs}ms</p>}
+                      {engine?.rotatedPages?<p className="muted">识别前已摆正页面，原 PDF 内容保持不变。</p>:null}
+                      {(diag.timings.regionFallback||diag.timings.pageFallback)&&<p className="muted">字段需要核对，已按原页码和识别区域重新识别。</p>}
+                      {!textOnly&&diag.timings.regionFastPath&&!diag.timings.regionFallback&&<p className="muted">按指定区域提取，保留原清晰度。</p>}
                       {diag.timings.classificationFastPath&&<p className="muted">{diag.timings.classificationFallback?'首页上部未匹配，已补充完整首页探测。':'唯一候选配置已在首页上部命中。'}</p>}
                       <p className="muted">分阶段计时包含在对应处理耗时中；CPU 时间是各线程工作时间之和，不计入总耗时。保存耗时仅本次运行可见，有记录时计入总耗时。</p>
                     </details>}
@@ -617,12 +648,12 @@ function ResultDetail({file,disabled,onSave,onOpen,onClose,onDiagnose}:{file:Ocr
                             <span>{file.originalName}</span>
                           </div>
                           <div className="ocr-step-summary-item">
-                            <span>离线识别引擎</span>
-                            <span>RapidOCR（纯本地推理，零网络外发）</span>
+                            <span>本地提取方式</span>
+                            <span>{textOnly?'PDF 原文直读':direct?'PDF 原文直读和 RapidOCR':'RapidOCR'}</span>
                           </div>
                           <div className="ocr-step-summary-item">
                             <span>文本提取成果</span>
-                            <span>共提取 <strong>{file.lines.length}</strong> 行文本 · 平均文字置信度 {(file.lines.length ? (file.lines.reduce((a,b)=>a+b.score,0)/file.lines.length*100).toFixed(0) : 0)}%</span>
+                            <span>共提取 <strong>{file.lines.length}</strong> 行文本{direct>0&&` · PDF 原文 ${direct} 行`}{inferred.length>0&&` · OCR 平均文字置信度 ${(inferred.reduce((a,b)=>a+b.score,0)/inferred.length*100).toFixed(0)}%`}</span>
                           </div>
                           <div className="ocr-step-summary-item">
                             <span>数据防篡改校验</span>
@@ -742,7 +773,7 @@ function ResultDetail({file,disabled,onSave,onOpen,onClose,onDiagnose}:{file:Ocr
                       <td style={{textAlign:'center',color:'var(--muted)'}}>{i+1}</td>
                       <td style={{textAlign:'center'}}>第 {l.page} 页</td>
                       <td style={{wordBreak:'break-all',fontFamily:'sans-serif'}}>{l.text}</td>
-                      <td style={{textAlign:'center'}}><span className="ocr-badge success">{(l.score*100).toFixed(0)}%</span></td>
+                      <td style={{textAlign:'center'}}><span className="ocr-badge success">{l.pdf_text?'PDF 原文':`${(l.score*100).toFixed(0)}%`}</span></td>
                       <td style={{fontSize:11,color:'var(--muted)',fontFamily:'monospace'}}>
                         {l.box.map(p=>p.map(n=>Math.round(n)).join(',')).join(' / ')}
                       </td>

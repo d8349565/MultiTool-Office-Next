@@ -602,12 +602,12 @@ pub fn extract(lines:&[OcrLine],p:&OcrProfile,logs:&mut Vec<String>)->(BTreeMap<
             result.value=value;result.source="local".into();
             result.evidence=candidates.iter().map(|(i,_)|*i).collect();
 
-            let avg_score = if result.evidence.is_empty() { 0.95 } else {
-                result.evidence.iter().map(|&i| lines[i].score).sum::<f64>() / result.evidence.len() as f64
-            };
-            result.confidence = Some((avg_score * 100.0).round() / 100.0);
+            // Native PDF text has no model confidence. Only average inferred evidence.
+            let (sum,count)=result.evidence.iter().map(|&i|&lines[i]).filter(|l|!l.pdf_text)
+                .fold((0.0,0usize),|(sum,n),line|(sum+line.score,n+1));
+            result.confidence=(count>0).then(|| (sum*100.0/count as f64).round()/100.0);
 
-            let any_low_score = result.evidence.iter().any(|i| lines[*i].score < p.threshold);
+            let any_low_score = result.evidence.iter().any(|i| !lines[*i].pdf_text && lines[*i].score < p.threshold);
 
             if any_low_score {
                 result.review = true;
@@ -618,7 +618,14 @@ pub fn extract(lines:&[OcrLine],p:&OcrProfile,logs:&mut Vec<String>)->(BTreeMap<
             } else {
                 result.review = false;
             }
-            logs.push(format!("[决策: {}] 采纳本地规则提取：{} (置信度: {:?})",f.key,result.value,result.confidence));
+            // A valid format alone cannot tell which box a sideways page came from.
+            if !p.regions.is_empty()&&result.evidence.iter().any(|&i|lines[i].orientation_uncertain
+                &&matching_anchor(&lines[i].text,&f.anchors).is_none()){
+                result.review=true;
+                reasons.push("页面方向无法确认，画框内缺少字段标签，请核对后再改名".into());
+            }
+            logs.push(format!("[决策: {}] 采纳本地规则提取：{} ({})",f.key,result.value,
+                result.confidence.map_or_else(||"PDF 原文".into(),|v|format!("置信度 {v}"))));
         }
         if result.value.is_empty(){
             result.value=f.fallback.clone();result.source="missing".into();result.review=f.required||!f.fallback.is_empty();
@@ -627,14 +634,19 @@ pub fn extract(lines:&[OcrLine],p:&OcrProfile,logs:&mut Vec<String>)->(BTreeMap<
         // 区域是硬约束：命中区域的本地结果若已高分放行则直接采信；否则标复核，
         // 不再悄悄回退整页取别处的值（local_for_profile 内部已限定作用域）。
         if field_has_regions(p,f){
-            let confident_local = result.source == "local" && result.confidence.unwrap_or(0.0) >= 0.85 && !result.value.is_empty() && !result.review;
+            let direct=!result.evidence.is_empty()&&result.evidence.iter().all(|&i|lines[i].pdf_text);
+            let confident_local = result.source == "local" && (direct||result.confidence.is_some_and(|v|v>=0.85)) && !result.value.is_empty() && !result.review;
             if !confident_local {
-                result.review=true;
-                reasons.push(if lines.iter().any(|line|in_field_region(line,p,f)){
-                    "区域内缺少可靠的字段匹配，请核对字段归属".into()
-                }else{
-                    "绑定区域内未找到可用文字，请核对版式、页码和区域；旧识别结果需重新识别".into()
-                });
+                let has_text=lines.iter().any(|line|!line.text.trim().is_empty()&&in_field_region(line,p,f));
+                let optional_blank=!f.required&&f.fallback.is_empty()&&result.source=="missing"&&!has_text;
+                if !optional_blank {
+                    result.review=true;
+                    reasons.push(if has_text{
+                        "区域内缺少可靠的字段匹配，请核对字段归属".into()
+                    }else{
+                        "绑定区域内未找到可用文字，请核对版式、页码和区域；旧识别结果需重新识别".into()
+                    });
+                }
             }
         }
         logs.push(format!("[最终: {}] value=\"{}\" source={} confidence={:?} review={}",f.key,result.value,result.source,result.confidence,result.review));

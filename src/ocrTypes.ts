@@ -10,7 +10,7 @@ export interface OcrProfile {
   extraTitles?: string[]; noiseMarkers?: string[]; extraHeaders?: string[];
 }
 export interface OcrRegion { page: number; x: number; y: number; width: number; height: number; fieldKey?: string | null }
-export interface OcrLine { text: string; page: number; score: number; box: number[][]; page_size?: [number, number] | null }
+export interface OcrLine { text: string; page: number; score: number; box: number[][]; page_size?: [number, number] | null; pdf_text?:boolean; orientation_uncertain?:boolean }
 export interface OcrDecisionLog {
   fieldKey: string; finalValue: string; finalSource: string; reviewRequired: boolean;
   reviewReason?: string | null;
@@ -28,9 +28,9 @@ export interface OcrFileDiagnostics {
   timings?: OcrTimings | null;
 }
 export interface OcrTimings {
-  engine: {modelLoadMs:number;renderMs:number;inferenceMs:number;detectMs:number;classifyMs:number;recognizeMs:number;workerCpuMs:number;pagesProcessed:number;requests:number} | null;
+  engine: {modelLoadMs:number;renderMs:number;inferenceMs:number;detectMs:number;classifyMs:number;recognizeMs:number;workerCpuMs:number;pagesProcessed:number;requests:number;textPages?:number;rotatedPages?:number;fastPages?:number} | null;
   inferenceThreads?:number|null;reuseRecognitionMemory?:boolean;workerStartMs:number;fingerprintMs:number;profileMatchMs:number;extractMs:number;reusedPages:number;saveMs:number | null;
-  regionFastPath?:boolean;regionFallback?:boolean;
+  regionFastPath?:boolean;regionFallback?:boolean;pageFallback?:boolean;
   classificationFastPath?:boolean;classificationFallback?:boolean;
 }
 export interface OcrProfileMatch {

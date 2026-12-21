@@ -2,6 +2,8 @@
 
 Run: .tools/ocr-venv/Scripts/python.exe scripts/test_ocr_worker.py
 """
+import ctypes
+import io
 import json
 import os
 import queue
@@ -16,16 +18,160 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ocr-worker"))
-from worker import create_engine, rgb_image, worker_options
+from worker import create_engine, images, preferred_cpu_sets, rgb_image, worker_options
+from pdf_ocr import TextPage, text_layout, read_text
 
 
 class WorkerRecognitionTest(unittest.TestCase):
+    def test_cpu_set_hint_requires_a_single_unrestricted_hybrid_group(self):
+        import struct
+        def cpu(i, level, group=0, flags=0):
+            return struct.pack("<IIIH6B12x", 32, 0, 100+i, group, i, i, 0, 0, level, flags)
+        fast = b"".join(cpu(i, 1) for i in range(4))
+        self.assertEqual(preferred_cpu_sets(fast + cpu(4, 0)), [100, 101, 102, 103])
+        for data in (fast, fast[:-1], fast[:-32]+cpu(4, 0), fast+cpu(4, 0, group=1),
+                     fast+cpu(4, 0, flags=2), fast+cpu(4, 0)+bytes(8)):
+            self.assertEqual(preferred_cpu_sets(data), [])
+
+    def test_clean_rows_keep_coordinates_and_reject_columns_and_ruling(self):
+        import numpy as np
+        from pdf_ocr import read_rows, separated_rows
+        image = Image.new("RGB", (1000, 500), "white")
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 32)
+        draw.text((70, 52), "设备巡检与交接记录", font=font, fill="black")
+        draw.text((70, 145), "项目名称：设备维修", font=font, fill="black")
+        timings = dict.fromkeys(("detectMs", "classifyMs", "recognizeMs"), 0)
+        results = read_rows(create_engine(True, 2), np.asarray(image), timings)
+        self.assertEqual([line[1] for line in results], ["设备巡检与交接记录", "项目名称：设备维修"])
+        self.assertTrue(145 <= results[1][0][0][1] < 180)
+        draw.text((680, 145), "附加列", font=font, fill="black")
+        self.assertFalse(separated_rows(np.asarray(image)))
+        draw.rectangle((0, 0, 999, 499), fill="white")
+        draw.rectangle((40, 40, 920, 100), outline="black", width=2)
+        self.assertFalse(separated_rows(np.asarray(image)))
+        image.close()
+
+    def test_text_pdf_rotation_scope_and_hidden_text_guard(self):
+        import pypdfium2 as pdf
+        import pypdfium2.raw as raw
+
+        document = pdf.PdfDocument.new()
+        for angle in (0, 90, 180, 270):
+            page = document.new_page(500, 720)
+            for y, value in ((654, "Project: A-2567"), (400, "Outside: B-1234")):
+                obj = raw.FPDFPageObj_NewTextObj(document, b"Helvetica", 18)
+                buf = ctypes.create_string_buffer(value.encode("utf-16-le") + b"\0\0")
+                self.assertTrue(raw.FPDFText_SetText(obj, ctypes.cast(buf, raw.FPDF_WIDESTRING)))
+                raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 45, y)
+                raw.FPDFPage_InsertObject(page, obj)
+            page.set_rotation(angle)
+            page.gen_content()
+            page.close()
+        buf = io.BytesIO()
+        document.save(buf)
+        document.close()
+        region = dict(x=0, y=0, width=0.65, height=0.18, page=0, fieldKey="Project")
+        prepared = list(images(buf.getvalue(), "all", 160, set(), [region],
+                               get_engine=lambda: self.fail("Model loaded for text PDF"), prefer_text=True))
+        self.assertEqual([p.rotation for _, p in prepared], [0, 90, 180, 270])
+        for number, result in prepared:
+            self.assertIsInstance(result, TextPage)
+            self.assertEqual([l["text"] for l in result.lines], ["Project: A-2567"])
+            self.assertTrue(result.lines[0]["pdf_text"])
+            self.assertEqual(result.lines[0]["page"], number)
+            self.assertEqual(result.lines[0]["box"], prepared[0][1].lines[0]["box"])
+            self.assertEqual(result.lines[0]["page_size"], [1112, 1600])
+        doc = pdf.PdfDocument(buf.getvalue())
+        try:
+            page = doc[0]
+            self.assertTrue(raw.FPDFTextObj_SetTextRenderMode(next(page.get_objects()), 3))
+            self.assertIsNone(text_layout(page, 1))
+        finally:
+            doc.close()
+
+    def test_split_runs_and_strokes_cannot_supply_a_partial_or_hidden_name(self):
+        import pypdfium2 as pdf
+        import pypdfium2.raw as raw
+        from worker import region_boxes
+        doc = pdf.PdfDocument.new()
+        try:
+            for runs in ([(30, "Project: Northern"), (175, "Works")],
+                         [(30, "Project: Northern    Customer: B")]):
+                page = doc.new_page(500, 720)
+                for x, text in runs:
+                    obj = raw.FPDFPageObj_NewTextObj(doc, b"Helvetica", 18)
+                    buf = ctypes.create_string_buffer(text.encode("utf-16-le") + b"\0\0")
+                    self.assertTrue(raw.FPDFText_SetText(obj, ctypes.cast(buf, raw.FPDF_WIDESTRING)))
+                    raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, x, 650)
+                    raw.FPDFPage_InsertObject(page, obj)
+                page.gen_content()
+                layout = text_layout(page, 1)
+                self.assertIsNotNone(layout)
+                self.assertIsNone(read_text(page, 1, layout, [], region_boxes))
+                stroke = raw.FPDFPageObj_CreateNewPath(20, 657)
+                raw.FPDFPath_LineTo(stroke, 400, 657)
+                raw.FPDFPageObj_SetStrokeWidth(stroke, 40)
+                raw.FPDFPath_SetDrawMode(stroke, 0, 1)
+                raw.FPDFPage_InsertObject(page, stroke)
+                page.gen_content()
+                self.assertIsNone(text_layout(page, 1))
+                page.close()
+        finally:
+            doc.close()
+
+    def test_blank_page_is_not_confirmed_upright(self):
+        buf = io.BytesIO()
+        with Image.new("RGB", (450, 700), "white") as blank:
+            blank.save(buf, format="PDF", resolution=150)
+        for _, page in images(buf.getvalue(), "1", 160, set(), get_engine=lambda: self.fail("blank page")):
+            with page:
+                self.assertTrue(page.info["orientationUncertain"])
+                self.assertEqual(page.info["rotation"], 0)
+
+    def test_mixed_scan_orientations_before_region_crop_and_preview(self):
+        from worker import recognize_page
+        engine = create_engine(True, 2)
+        font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 28)
+        angles = (90, 180, 270, 4, 0)
+        pages = []
+        for number, angle in enumerate(angles, 1):
+            image = Image.new("RGB", (1100, 1600), "white")
+            draw = ImageDraw.Draw(image)
+            for i, row in enumerate((f"记录编号：WX-{number:04d}", "项目名称：设备维修", "检查范围：仓储和生产区域", "巡检组签收：设备维护班组")):
+                draw.text((75, 140+i*44), row, font=font, fill="black")
+            pages.append(image.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC, fillcolor="white"))
+            image.close()
+        buf = io.BytesIO()
+        pages[0].save(buf, format="PDF", save_all=True, append_images=pages[1:], quality=92, resolution=150)
+        for page in pages:
+            page.close()
+        region = dict(x=0.03, y=0.07, width=0.5, height=0.065, page=0, fieldKey="编号")
+        times = dict.fromkeys(("detectMs", "classifyMs", "recognizeMs", "inferenceMs"), 0)
+        for dpi in (100, 160):
+            seen = []
+            for n, page in images(buf.getvalue(), "all", dpi, set(), [region], get_engine=lambda: engine, prefer_text=True):
+                with page:
+                    seen.append(n)
+                    error = (page.info["rotation"] + angles[n-1] + 180) % 360 - 180
+                    self.assertLess(abs(error), 1, (n, dpi))
+                    self.assertFalse(page.info["orientationUncertain"])
+                    self.assertLess(page.width, page.height)
+                    if dpi == 160:
+                        lines = recognize_page(engine, n, page, [region], times, 576)
+                        text = "".join(line["text"] for line in lines)
+                        self.assertIn(f"{n:04d}", text)
+                        self.assertNotIn("巡检组", text)
+            self.assertEqual(seen, [1, 2, 3, 4, 5])
+
     def test_explicit_thread_counts_and_legacy_switch(self):
         for count in (1, 2, 3, 4):
             opts = worker_options(["--inference-threads", str(count), "--reuse-rec-memory"])
             self.assertEqual(opts.inference_threads, count)
             self.assertTrue(opts.reuse_rec_memory)
         self.assertEqual(worker_options(["--shared-cpu"]).inference_threads, 1)
+        self.assertFalse(worker_options([]).parallel_batch)
+        self.assertTrue(worker_options(["--parallel-batch"]).parallel_batch)
 
     def test_memory_reuse_only_changes_the_recognizer_session(self):
         from rapidocr_onnxruntime.ch_ppocr_rec import text_recognize

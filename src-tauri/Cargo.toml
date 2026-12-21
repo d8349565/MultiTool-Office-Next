@@ -1,6 +1,6 @@
 [package]
 name = "office-next"
-version = "2026.1125.2301"
+version = "2026.1221.2100"
 edition = "2021"
 license = "Apache-2.0"
 

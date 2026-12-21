@@ -122,7 +122,8 @@ export default function App(){
   const virtual=useVirtualizer({count:resultsReady?files.items.length:0,getScrollElement:()=>fileList.current,getItemKey:index=>files.items[index]?.path||index,estimateSize:()=>40,overscan:8});
   const scrollMemory=useRef(new Map<string,number>()),fileScope=q?`search:${q}:${offset}`:`browse:${current}:${offset}`,fileInteraction=useRef(false);
   const preview=useFilePreview(page==='files'&&!settingsTab&&!about&&!quick&&!assistant&&!renameEntry&&!renameHistory&&!multipleSelected,`${fileScope}|${settings?.roots.join('|')}|${f}|${recursive}|${extension}|${after}`,files.items);
-  const dragProps=useFileDrag(setNotice,preview.close);
+  const dropEnabled=page==='files'&&!!settings&&!settingsTab&&!about&&!quick&&!assistant&&!renameEntry&&!renameHistory&&!proposal;
+  const {dragProps,dropHint}=useFileDrag(setNotice,preview.close,dropEnabled,current,!!(query||q),setStatus);
   const lastQueryKey=useRef('');
   useLayoutEffect(()=>{fileInteraction.current=false;},[fileScope,fileBusy]);
   useLayoutEffect(()=>{if(fileBusy||scrollToLocated.current)return;const value=scrollMemory.current.get(fileScope)||0;if(fileList.current)fileList.current.scrollTop=value;const frame=requestAnimationFrame(()=>{if(fileList.current)fileList.current.scrollTop=value;});return()=>cancelAnimationFrame(frame);},[fileBusy,fileScope,files.items]);
@@ -343,12 +344,12 @@ export default function App(){
           </div>}
           <div className="breadcrumb">
             <nav className="breadcrumb-path" aria-label="当前目录路径">
-              <button onClick={()=>browseTo([])} title={root} aria-current={root&&!trail.length?'location':undefined}>
+              <button data-drop-directory={root} onClick={()=>browseTo([])} title={root} aria-current={root&&!trail.length?'location':undefined}>
                 <HardDrives size={16} aria-hidden="true"/><span>{root?basename(root):'尚未添加目录'}</span>
               </button>
               {trail.map((p,i)=><span key={p}>
                 <CaretRight size={12} aria-hidden="true"/>
-                <button aria-current={i===trail.length-1?'location':undefined} onClick={()=>browseTo(trail.slice(0,i+1))} title={p}><span>{basename(p)}</span></button>
+                <button data-drop-directory={p} aria-current={i===trail.length-1?'location':undefined} onClick={()=>browseTo(trail.slice(0,i+1))} title={p}><span>{basename(p)}</span></button>
               </span>)}
             </nav>
             <div className="breadcrumb-actions">
@@ -455,7 +456,7 @@ export default function App(){
        {quick&&<QuickPanel roots={settings.roots} launchers={settings.launchers} history={recent.items} historyError={recent.error} onRemove={recent.remove} onClear={recent.clear} onLocate={locatePath} onLaunch={launchTool} onClose={()=>setQuick(false)}/>}
     </>}
     {preview.target&&<FilePreview key={preview.target.entry.path} target={preview.target} request={preview.request} generation={status.generation} onClose={preview.close} onPin={preview.pinPanel} onEnter={preview.enterPanel} onLeave={preview.leavePanel} onOpen={openEntry}/>}
-    {notice&&<div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={()=>setNotice('')}><X/></IconButton></div>}
+    {dropHint?<div className="toast" role="status" style={{pointerEvents:'none'}}>{dropHint}</div>:notice&&<div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={()=>setNotice('')}><X/></IconButton></div>}
     <NetworkConsent/>
   </IconContext.Provider></FluentProvider>;
 }

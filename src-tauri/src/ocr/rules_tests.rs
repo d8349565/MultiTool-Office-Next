@@ -46,7 +46,44 @@ fn line(text: &str, x: f64, y: f64, width: f64) -> OcrLine {
         text: text.into(), page: 1, score: 0.99,
         r#box: vec![vec![x,y],vec![x+width,y],vec![x+width,y+30.0],vec![x,y+30.0]],
         page_size: Some([1653.0,2339.0]),
+        ..Default::default()
     }
+}
+
+#[test]
+fn bound_fields_do_not_trust_unlabelled_text_when_page_orientation_is_unclear() {
+    let profile = OcrProfile {
+        fields: vec![OcrFieldDefinition { key:"项目名称".into(), anchors:vec!["项目名称".into()], ..Default::default() }],
+        regions: vec![OcrRegion {page:1, x:0., y:0., width:1., height:0.2, field_key:Some("项目名称".into())}],
+        ..Default::default()
+    };
+    let mut value=line("设备维修", 100., 100., 200.);
+    value.orientation_uncertain=true;
+    let (fields, decisions)=extract(&[value.clone()], &profile, &mut vec![]);
+    assert!(fields["项目名称"].review);
+    assert!(decisions[0].review_reason.as_ref().unwrap().contains("方向"));
+    value.orientation_uncertain=false;
+    value.pdf_text=true;
+    let (fields,_)=extract(&[value], &profile, &mut vec![]);
+    assert!(!fields["项目名称"].review);
+    assert_eq!(fields["项目名称"].confidence, None);
+}
+
+#[test]
+fn optional_empty_box_and_ambiguous_unbound_crop_are_distinct() {
+    let mut p=OcrProfile{
+        fields:vec![OcrFieldDefinition{key:"单号".into(),required:false,pattern:r"^AB-\d{4}$".into(),..Default::default()}],
+        regions:vec![OcrRegion{page:1,x:0.,y:0.,width:1.,height:0.2,field_key:Some("单号".into())}],
+        ..Default::default()
+    };
+    let check=|profile:&OcrProfile,lines:&[OcrLine]|extract(lines,profile,&mut vec![]).0["单号"].review;
+    assert!(!check(&p,&[line("其他文字",100.,900.,200.)]));
+    assert!(check(&p,&[line("错误格式",100.,100.,200.)]));
+    p.regions[0].field_key=None;
+    let mut value=line("AB-1234",100.,100.,200.);
+    assert!(!check(&p,&[value.clone()]));
+    value.orientation_uncertain=true;
+    assert!(check(&p,&[value]));
 }
 
 fn contract_fields() -> Vec<OcrFieldDefinition> {

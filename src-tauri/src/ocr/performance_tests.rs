@@ -29,7 +29,10 @@ fn larger_pcs_keep_their_file_concurrency_and_cpu_budget() {
         assert_eq!(pc.file_count(n, 10), n);
         (0..n).map(|lane| pc.worker_settings(lane, n, None).inference_threads).sum()
     }).collect();
-    assert_eq!(totals, [2, 4, 6, 6, 6, 6, 7, 8]);
+    assert_eq!(totals, [4, 4, 6, 6, 6, 6, 7, 8]);
+    assert_eq!(pc.worker_settings(0, 1, Some(2)).inference_threads, 2);
+    assert!(!pc.worker_settings(0, 1, None).parallel_batch);
+    assert!(pc.worker_settings(0, 2, None).parallel_batch);
 }
 
 // Run by scripts/benchmark-ocr.py against newly generated documents in an isolated directory.
@@ -43,6 +46,7 @@ fn dense_batch_benchmark() {
     let copies: usize = std::env::var("OCR_BENCH_COPIES").map_or(1, |n| n.parse().unwrap());
     assert!((1..=2).contains(&copies));
     let file_count: usize = std::env::var("OCR_BENCH_FILES").map_or(12*copies, |n| n.parse().unwrap());
+    let unique_inputs = std::env::var_os("OCR_BENCH_UNIQUE_INPUTS").is_some();
     assert!((1..=24).contains(&file_count));
     // Benchmarks can hold compute per file constant while varying file concurrency.
     let thread_budget = std::env::var("OCR_BENCH_THREAD_BUDGET").ok().map(|n| n.parse::<usize>().unwrap());
@@ -82,7 +86,7 @@ fn dense_batch_benchmark() {
         let files: Vec<_> = (lane..file_count).step_by(queues).map(|i| {
             let name = format!("sheet-{:02}.pdf",i+1);
             let path = dir.join(&name);
-            let source = originals.join(format!("sheet-{:02}.pdf",i%12+1));
+            let source = if unique_inputs { originals.join(&name) } else { originals.join(format!("sheet-{:02}.pdf",i%12+1)) };
             fs::copy(source, &path).unwrap();
             json!({"id":uuid::Uuid::new_v4().to_string(),"path":path,"originalName":name,"profile":profile,
                 "status":"queued","lines":[],"fields":{},"proposedName":"","error":"","warning":"","reviewed":false,"elapsedMs":0})

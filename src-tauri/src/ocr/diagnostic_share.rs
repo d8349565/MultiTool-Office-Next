@@ -103,7 +103,7 @@ fn packet(task:&OcrTask,file:&OcrFileResult,current:Option<&OcrProfile>,include_
     let decisions=file.diagnostics.as_ref().map(|d|d.decisions.iter().map(|item|{
         let mut result=json!(item);if private_keys.contains(&item.field_key){for key in ["finalValue","localCandidate"]{if !result[key].is_null(){result[key]=json!("[字段值已隐藏]");}}}result
     }).collect::<Vec<_>>()).unwrap_or_default();
-    let lines=if include_text{file.lines.iter().enumerate().map(|(i,line)|json!({"line":i+1,"page":line.page,"score":line.score,"box":line.r#box,"pageSize":line.page_size,"text":if redactor.private_lines.contains(&i){"[字段原文已隐藏]"}else{&line.text}})).collect::<Vec<_>>()}else{vec![]};
+    let lines=if include_text{file.lines.iter().enumerate().map(|(i,line)|json!({"line":i+1,"page":line.page,"score":(!line.pdf_text).then_some(line.score),"pdfText":line.pdf_text,"box":line.r#box,"pageSize":line.page_size,"text":if redactor.private_lines.contains(&i){"[字段原文已隐藏]"}else{&line.text}})).collect::<Vec<_>>()}else{vec![]};
     let mut classification=json!(file.diagnostics.as_ref().and_then(|d|d.profile_match.as_ref()));
     if let Some(items)=classification.as_object_mut().and_then(|v|v.get_mut("candidates")).and_then(Value::as_array_mut){for candidate in items{if let Some(words)=candidate["keywords"].as_array_mut(){for word in words{if let Some(hits)=word["hits"].as_array_mut(){for hit in hits{
         if let Some(index)=hit["lineIndex"].as_u64(){hit["line"]=json!(index+1);hit.as_object_mut().unwrap().remove("lineIndex");}

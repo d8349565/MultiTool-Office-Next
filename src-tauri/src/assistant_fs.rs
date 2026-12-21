@@ -56,7 +56,7 @@ pub(crate) fn information(file:&File)->Result<(PathBuf,String,u32,u32),String>{
     Ok((PathBuf::from(path),format!("{}:{}:{}",info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow),info.dwFileAttributes,info.nNumberOfLinks))
 }
 #[cfg(windows)]
-fn lock_directory(path:&Path)->Result<File,String>{
+pub(crate) fn lock_directory(path:&Path)->Result<File,String>{
     use std::os::windows::fs::OpenOptionsExt;
     let file=OpenOptions::new().access_mode(0x80).share_mode(1).custom_flags(0x02000000|0x00200000).open(path).map_err(|_|"目录无法安全锁定，可能被占用、已经移动或没有权限")?;
     let (_,_,attributes,_)=information(&file)?;
