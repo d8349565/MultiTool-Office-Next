@@ -1,6 +1,7 @@
 pub(crate) mod model;mod rules;mod store;pub(crate) mod worker;
 pub(crate) mod assistant;
 pub(crate) mod diagnostic_share;
+mod pdf_output;
 #[cfg(test)]
 #[path = "profile_tests.rs"]
 mod profile_tests;
@@ -173,7 +174,9 @@ fn merge_profile(orig: OcrProfile, desc: &str, mut generated: OcrProfile) -> Ocr
 #[tauri::command]pub async fn ocr_import_files(state:tauri::State<'_,Arc<AppState>>,paths:Vec<String>)->Result<OcrImportResult,String>{let state=state.inner().clone();tauri::async_runtime::spawn_blocking(move||{
     state.ocr.ensure_available()?;
     let mut files=vec![];let mut errors=vec![];let mut seen=HashSet::new();
-    for path in paths{let p=Path::new(&path);let candidates:Vec<_>=if p.is_dir(){walkdir::WalkDir::new(p).follow_links(false).into_iter().filter_map(|e|match e{Ok(e)if e.file_type().is_file()&&store::supported(e.path())=>Some(e.path().to_path_buf()),Err(e)=>{errors.push(e.to_string());None},_=>None}).take(2001).collect()}else{vec![p.to_path_buf()]};
+    for path in paths{let p=Path::new(&path);let candidates:Vec<_>=if p.is_dir(){walkdir::WalkDir::new(p).follow_links(false).into_iter()
+        .filter_entry(|e|e.depth()==0||e.file_name()!=pdf_output::BACKUPS)
+        .filter_map(|e|match e{Ok(e)if e.file_type().is_file()&&store::supported(e.path())=>Some(e.path().to_path_buf()),Err(e)=>{errors.push(e.to_string());None},_=>None}).take(2001).collect()}else{vec![p.to_path_buf()]};
         for candidate in candidates{if files.len()>=2000{errors.push("每次最多导入 2000 个文件".into());break;}match store::safe_file(&candidate){Ok(p)=>{let s=p.to_string_lossy().into_owned();if seen.insert(s.to_lowercase()){files.push(s);}},Err(e)=>errors.push(format!("{}：{e}",candidate.display()))}}
     }let mut d=state.ocr.data.lock().unwrap();d.grants.extend(files.iter().cloned());Ok(OcrImportResult{files,errors})}).await.map_err(|e|e.to_string())?}
 fn cache_progress(tasks:&mut BTreeMap<String,OcrTask>,task:&OcrTask,file_index:Option<usize>){
@@ -422,6 +425,9 @@ fn can_use_fast_regions(profile:&OcrProfile)->bool{
 }
 fn first_page_probe(profiles:&[OcrProfile])->OcrProfile{
     let mut probe=OcrProfile::default();
+    // Supply only labels for checking the orientation of a probe, not naming rules.
+    probe.keywords=profiles.iter().flat_map(|p|p.keywords.iter())
+        .filter(|k|!k.trim().is_empty()).cloned().collect();
     // Only a sole eligible candidate can be decided without checking competing
     // keywords elsewhere on the page. A miss always falls back to the full page.
     let mut candidates=profiles.iter().filter(|p|p.keywords.iter().any(|k|!k.trim().is_empty()));
@@ -480,7 +486,8 @@ fn recognize_file(file:&mut OcrFileResult, profiles:&[OcrProfile], exe:&Path,
                 file.status="review".into();return Ok(());
             }
             logs.push(format!("自动匹配配置：{}（依据关键词计分，不代表模型置信度）",file.profile.as_ref().unwrap().name));
-            reused_first_page=can_reuse_first_page(&first,file.profile.as_ref().unwrap());
+            reused_first_page=can_reuse_first_page(&first,file.profile.as_ref().unwrap())
+                &&!file.lines.iter().any(|line|line.orientation_uncertain);
             if reused_first_page{
                 timings.reused_pages=1;
                 logs.push("OCR 复用本次首页探测结果：文件校验通过，DPI 与整页范围一致，省去一次首页识别".into());
@@ -524,7 +531,8 @@ fn recognize_file(file:&mut OcrFileResult, profiles:&[OcrProfile], exe:&Path,
             logs.push("部分页面的方向无法确认，请核对画框位置和字段来源。".into());
         }
         if let Some(t)=&timings.engine{
-            if t.rotated_pages>0{logs.push("PDF 已按页摆正后提取，原文件内容未改动".into());}
+            if t.orientation_retries>0{logs.push("OCR 初次识别与字段位置或文字方向不符，已将整页转正并重新识别，仅采用复查后的文字和坐标。".into());}
+            if !timings.pdf_turns.is_empty(){logs.push("PDF 已按页摆正后提取，执行改名时会写入页面方向并备份原件。".into());}
             if t.text_pages>probe_text_pages&&!timings.page_fallback{logs.push("已直接读取 PDF 可见文字，原文行分数表示直接提取，不是模型置信度".into());}
         }
         let ocr_elapsed=(ocr_start.elapsed().as_millis() as u64).saturating_sub(timings.extract_ms);
@@ -692,7 +700,9 @@ fn process_queue(state: Arc<AppState>, notify: Progress, thread_budget: Option<u
             task.workflow.status = "running".into();
             storage_error = persist(&state, &task, notify, None).err();
             if storage_error.is_none() {
-                if let Err(error) = finish_workflow(&state, &mut task, notify, &cancel) {
+                let mut spare=None;
+                let writer=engines.first_mut().unwrap_or(&mut spare);
+                if let Err(error) = finish_workflow(&state, &mut task, notify, &cancel, writer) {
                     task.workflow.error = error;
                     task.workflow.status = if cancel.load(Ordering::Relaxed) {
                         "cancelled"
@@ -744,7 +754,7 @@ fn process_queue(state: Arc<AppState>, notify: Progress, thread_budget: Option<u
 
 fn should_reset_engine(error:&str)->bool{["OCR 引擎","OCR 协议","OCR 返回","OCR 单页","OCR 行","OCR 输入","OCR 单文件","未知 OCR 事件","任务已取消"].iter().any(|prefix|error.starts_with(prefix))}
 
-fn finish_workflow(state:&AppState,task:&mut OcrTask,notify:Progress,cancel:&AtomicBool)->Result<(),String>{
+fn finish_workflow(state:&AppState,task:&mut OcrTask,notify:Progress,cancel:&AtomicBool,writer:&mut Option<worker::Worker>)->Result<(),String>{
     let options=task.workflow.options.clone();
     let mut done=HashSet::new();
     let cancelled=||if cancel.load(Ordering::Relaxed){Err("任务已取消".to_owned())}else{Ok(())};
@@ -767,7 +777,7 @@ fn finish_workflow(state:&AppState,task:&mut OcrTask,notify:Progress,cancel:&Ato
             task.workflow.rename_batch_id=preview.id.clone();persist(state,task,notify,None)?;
             if options.rename=="apply"{
                 cancelled()?;
-                let result=apply_rename(state,preview.id,false,Some(cancel));
+                let result=apply_rename(state,preview.id,false,Some(cancel),writer);
                 if let Some(saved)=state.ocr.data.lock().unwrap().tasks.get(&task.id){task.files=saved.files.clone();}
                 let applied=result?;
                 done.extend(applied.items.iter().filter(|i|i.status=="done").map(|i|i.file_id.clone()));
@@ -846,7 +856,7 @@ pub(crate) fn invalidate_workspace_paths(store:&OcrStore,d:&mut store::Data,orig
     }
     for batch in d.batches.values_mut(){
         let mut changed=false;
-        for item in &mut batch.items{if affected(&item.original)||affected(&item.target){item.status="conflict".into();item.error="工作区改名已使旧路径失效；禁止继续改名或撤销，请人工核对".into();changed=true;}}
+        for item in &mut batch.items{if affected(&item.original)||affected(&item.target)||item.pdf.as_ref().is_some_and(|p|affected(&p.backup)){item.status="conflict".into();item.error="工作区改名已使旧路径失效；禁止继续改名或撤销，请人工核对".into();changed=true;}}
         if changed{batch.status="invalidated".into();batch.summarize();store.save_batch(batch)?;}
     }
     d.grants.retain(|path|!affected(path));Ok(())
@@ -864,7 +874,7 @@ fn preview_rename(state:&AppState,task_id:String,file_ids:Vec<String>,workflow:b
     let file_ids:HashSet<_>=file_ids.into_iter().collect();
     let mut reserved=HashSet::new();let mut items=vec![];
     for f in task.files.iter().filter(|f|file_ids.contains(&f.id)){
-        let mut item=OcrRenameItem{file_id:f.id.clone(),original:f.path.clone(),target:f.path.clone(),status:"pending".into(),error:String::new(),fingerprint:String::new(),warning:String::new()};
+        let mut item=OcrRenameItem{file_id:f.id.clone(),original:f.path.clone(),target:f.path.clone(),status:"pending".into(),error:String::new(),fingerprint:String::new(),warning:String::new(),pdf:None};
         let checked=(||->Result<(),String>{
             if !["ready","review"].contains(&f.status.as_str())||f.status=="review"&&!f.reviewed{return Err("请先完成字段复核".into());}
             valid_name(&f.proposed_name,&f.path)?;let original=store::safe_file(Path::new(&f.path))?;let fingerprint=store::fingerprint(&original)?;
@@ -875,6 +885,7 @@ fn preview_rename(state:&AppState,task_id:String,file_ids:Vec<String>,workflow:b
             if target.as_os_str().to_string_lossy().encode_utf16().count()>240{return Err("目标完整路径超过 240 字符，请缩短名称或移到较短目录后重新识别".into());}
             if suffix>1{item.warning="目标名称重复，已自动添加序号".into();}
             let warning=naming_warning(f);if !warning.is_empty(){if !item.warning.is_empty(){item.warning.push_str("；");}item.warning.push_str(&warning);}
+            item.pdf=pdf_output::plan(f,&original);
             reserved.insert(target.to_string_lossy().to_lowercase());item.original=original.to_string_lossy().into_owned();item.target=target.to_string_lossy().into_owned();item.fingerprint=fingerprint;Ok(())
         })();
         if let Err(error)=checked{item.status="blocked".into();item.error=error;}items.push(item);
@@ -883,9 +894,9 @@ fn preview_rename(state:&AppState,task_id:String,file_ids:Vec<String>,workflow:b
     let mut batch=OcrRenameBatch{id:uuid::Uuid::new_v4().to_string(),task_id,status:"preview".into(),items,summary:Default::default()};batch.summarize();state.ocr.save_batch(&batch)?;d.batches.insert(batch.id.clone(),batch.clone());Ok(batch)
 }
 #[tauri::command]pub async fn ocr_apply_rename(state:tauri::State<'_,Arc<AppState>>,batch_id:String,undo:bool)->Result<OcrRenameBatch,String>{
-    let state=state.inner().clone();tauri::async_runtime::spawn_blocking(move||apply_rename(&state,batch_id,undo,None)).await.map_err(|e|e.to_string())?
+    let state=state.inner().clone();tauri::async_runtime::spawn_blocking(move||apply_rename(&state,batch_id,undo,None,&mut None)).await.map_err(|e|e.to_string())?
 }
-fn apply_rename(state:&AppState,batch_id:String,undo:bool,cancel:Option<&AtomicBool>)->Result<OcrRenameBatch,String>{
+fn apply_rename(state:&AppState,batch_id:String,undo:bool,cancel:Option<&AtomicBool>,writer:&mut Option<worker::Worker>)->Result<OcrRenameBatch,String>{
     let mut d=state.ocr.data.lock().unwrap();let mut batch=d.batches.get(&batch_id).cloned().ok_or("改名批次不存在")?;
     if !undo&&batch.status!="preview"{return Err("此预览已经执行，请重新生成预览".into());}if undo&&batch.status=="preview"{return Err("此批次尚未执行".into());}
     if !batch.items.iter().any(|i|i.status==if undo{"done"}else{"pending"}){return Err("没有可执行的项目".into());}
@@ -896,11 +907,16 @@ fn apply_rename(state:&AppState,batch_id:String,undo:bool,cancel:Option<&AtomicB
         let item=batch.items[i].clone();if undo&&item.status!="done"||!undo&&item.status!="pending"{continue;}
         let(from,to)=if undo{(&item.target,&item.original)}else{(&item.original,&item.target)};
         let result=(||->Result<(),String>{
-            if store::fingerprint(Path::new(from))?!=item.fingerprint{return Err("文件身份或内容已变化，未操作".into());}
+            if store::fingerprint(Path::new(from))?!=pdf_output::current_hash(&item,undo){return Err("文件身份或内容已变化，未操作".into());}
             if !undo{let task=d.tasks.get(&batch.task_id).ok_or("任务已不存在")?;let f=task.files.iter().find(|f|f.id==item.file_id).ok_or("结果不存在")?;if f.path!=item.original||f.status=="review"&&!f.reviewed{return Err("结果已变化，请重新生成预览".into());}}
+            let prepared=if item.pdf.is_some(){
+                Some(pdf_output::Prepared::new(&mut batch.items[i],undo,&state.ocr.exe,writer)?)
+            }else{None};
+            if cancel.is_some_and(|c|c.load(Ordering::Relaxed)){return Err("操作已取消，原件未改动".into());}
             batch.items[i].status=if undo{"undoing"}else{"applying"}.into();state.ocr.save_rename_item(&batch,i)?;
             if let Some(saved)=d.batches.get_mut(&batch_id){saved.status=batch.status.clone();saved.items[i]=batch.items[i].clone();}
-            if from!=to{store::move_no_replace(Path::new(from),Path::new(to))?;}Ok(())
+            if let Some(pdf)=prepared{pdf.commit(&batch.items[i],undo)?;}
+            else if from!=to{store::move_no_replace(Path::new(from),Path::new(to))?;}Ok(())
         })();
         match result{
             Ok(())=>{batch.items[i].status=if undo{"undone"}else{"done"}.into();batch.items[i].error.clear();},
@@ -910,7 +926,7 @@ fn apply_rename(state:&AppState,batch_id:String,undo:bool,cancel:Option<&AtomicB
         state.ocr.save_rename_item(&batch,i)?;
         if let Some(saved)=d.batches.get_mut(&batch_id){saved.items[i]=batch.items[i].clone();}
         if batch.items[i].error.is_empty(){
-            if let Some(t)=d.tasks.get_mut(&batch.task_id){if let Some(index)=t.files.iter().position(|f|f.id==item.file_id){t.files[index].path=to.clone();if let Err(e)=state.ocr.save_task_file(t,index){
+            if let Some(t)=d.tasks.get_mut(&batch.task_id){if let Some(index)=t.files.iter().position(|f|f.id==item.file_id){pdf_output::update_result(&mut t.files[index],&batch.items[i],!undo);if let Err(e)=state.ocr.save_task_file(t,index){
                 let message=format!("文件操作已完成，但识别记录保存失败：{e}");
                 batch.items[i].warning=message.clone();state.ocr.save_rename_item(&batch,i)?;
                 d.batches.insert(batch.id.clone(),batch);return Err(message);

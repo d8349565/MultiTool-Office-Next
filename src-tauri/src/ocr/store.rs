@@ -1,4 +1,4 @@
-use super::{model::*,rules};
+use super::{model::*,pdf_output,rules};
 use rusqlite::{Connection,params};
 use serde::{Serialize,Deserialize};
 use std::{collections::{BTreeMap,HashMap,HashSet,VecDeque},io::{Read,Write},path::{Path,PathBuf},sync::{Arc,Mutex,atomic::AtomicBool}};
@@ -73,6 +73,13 @@ impl OcrStore{
                     let undo=item.status=="undoing";
                     if !undo && item.status!="applying"{continue;}
                     recovered=true;
+                    if item.pdf.is_some(){
+                        match pdf_output::recover(item,undo){
+                            Ok(status)=>{item.status=status.into();item.error.clear();}
+                            Err(error)=>{item.status="conflict".into();item.error=error;}
+                        }
+                        continue;
+                    }
                     let original=Path::new(&item.original);
                     let target=Path::new(&item.target);
                     let matches=|path:&Path|fingerprint(path).ok().as_deref()==Some(&item.fingerprint);
@@ -88,9 +95,11 @@ impl OcrStore{
                     if let Some(task)=tasks.get_mut(&b.task_id){
                         for item in &b.items{
                             let (old,new)=match item.status.as_str(){"done"=>(&item.original,&item.target),"undone"=>(&item.target,&item.original),_=>continue};
-                            if let Some((i,file))=task.files.iter_mut().enumerate().find(|(_,f)|f.id==item.file_id&&f.path==*old&&f.path!=*new){
-                                if fingerprint(Path::new(new)).ok().as_deref()==Some(&item.fingerprint){
-                                    file.path=new.clone();grants.insert(new.clone());recovered_tasks.push((task.id.clone(),vec![i]));
+                            let applied=item.status=="done";
+                            let expected=pdf_output::current_hash(item,applied);
+                            if let Some((i,file))=task.files.iter_mut().enumerate().find(|(_,f)|f.id==item.file_id&&f.path==*old&&(f.path!=*new||f.fingerprint!=expected)){
+                                if fingerprint(Path::new(new)).ok().as_deref()==Some(expected){
+                                    pdf_output::update_result(file,item,applied);grants.insert(new.clone());recovered_tasks.push((task.id.clone(),vec![i]));
                                 }
                             }
                         }

@@ -61,7 +61,7 @@ pub struct OcrEngineTimings {
     pub model_load_ms:u64, pub render_ms:u64, pub inference_ms:u64,
     pub detect_ms:u64, pub classify_ms:u64, pub recognize_ms:u64,
     pub worker_cpu_ms:u64, pub pages_processed:u64, pub requests:u64,
-    pub text_pages:u64, pub rotated_pages:u64, pub fast_pages:u64,
+    pub text_pages:u64, pub rotated_pages:u64, pub fast_pages:u64, pub orientation_retries:u64,
 }
 impl OcrEngineTimings {
     pub fn add(&mut self, other:Self){
@@ -72,11 +72,14 @@ impl OcrEngineTimings {
         self.requests+=other.requests;
         self.text_pages+=other.text_pages;self.rotated_pages+=other.rotated_pages;
         self.fast_pages+=other.fast_pages;
+        self.orientation_retries+=other.orientation_retries;
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all="camelCase", default)]
 pub struct OcrTimings {
+    // Pending clockwise PDF turns by page. Replaced on OCR retry and consumed on rename.
+    #[serde(skip_serializing_if="BTreeMap::is_empty")] pub pdf_turns:BTreeMap<u32,u16>,
     pub engine:Option<OcrEngineTimings>, pub inference_threads:Option<u8>, pub reuse_recognition_memory:bool, pub worker_start_ms:u64, pub fingerprint_ms:u64,
     pub profile_match_ms:u64, pub extract_ms:u64, pub reused_pages:u32,
     pub region_fast_path:bool, pub region_fallback:bool,
@@ -156,7 +159,18 @@ pub struct OcrBootstrap {pub profiles:Vec<OcrProfile>,pub tasks:Vec<OcrTask>,pub
 pub struct OcrImportResult {pub files:Vec<String>,pub errors:Vec<String>}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all="camelCase")]
-pub struct OcrRenameItem {pub file_id:String,pub original:String,pub target:String,pub status:String,pub error:String,pub fingerprint:String,#[serde(default)]pub warning:String}
+pub struct OcrRenameItem {
+    pub file_id:String,pub original:String,pub target:String,pub status:String,pub error:String,pub fingerprint:String,
+    #[serde(default)]pub warning:String,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub pdf:Option<OcrPdfChange>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct OcrPdfChange {
+    pub turns:BTreeMap<u32,u16>,
+    pub backup:String,
+    pub output_fingerprint:String,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct OcrRenameSummary {pub success:usize,pub failed:usize,pub pending:usize,pub blocked:usize}
 #[derive(Clone, Debug, Serialize, Deserialize)]

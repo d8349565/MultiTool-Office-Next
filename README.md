@@ -78,7 +78,7 @@ Excel previews have row, column, and content limits and use cached formula value
 
 ### Offline OCR and batch renaming
 
-The region editor and OCR use the same upright PDF view. The app checks each page for rotation or skew before extracting fields and leaves the PDF itself unchanged. Simple text PDFs can be read directly. If a region cannot be matched reliably, review the proposed name before applying it.
+The region editor and OCR check page orientation before extracting fields. Simple text PDFs can be read directly. Recognition alone leaves the files unchanged. If a region cannot be matched reliably, review the proposed name before applying it.
 
 In OCR settings, select automatic concurrency or choose 1–8 files at once. Automatic mode processes scans one file at a time and reuses one model when the app has at most 8 logical CPUs, the machine has at most 8 GiB of RAM, or less than 6 GiB of RAM is available. In this mode, 4 logical CPUs use 2 inference threads and 8 use 4. Larger machines can process several files in parallel. The text recognizer reuses working memory when enough RAM is available. Renames follow the input order, and the file list shows elapsed time for the batch.
 
@@ -94,7 +94,7 @@ Import scanned PDFs or images, extract fields such as company, date, and documen
 - Invalid filename characters such as slashes are automatically replaced with underscores without requiring review. Extracted values and exports retain the original text; truncated names and uncertain recognition still require review.
 - Renaming checks file state and naming conflicts, reports partial failures, and supports undo. Export an exceptions CSV and retry failed undo operations after resolving file locks or conflicts.
 
-Renaming changes filenames, not document contents. Undo checks whether files have changed or their original names are already occupied. One-click tasks follow the selected profiles' naming rules; uncertain recognition results are held for review.
+When OCR confirms a 90°, 180° or 270° correction on a recognized PDF page, renaming also saves that page's viewing direction. It does not rasterize the document. The original moves to an adjacent `OCR 原件备份` folder. Keep it there for undo. If the original name is taken or either file changes, undo stops. Pages outside the selected range stay unchanged. Slight skew correction is used only for recognition. Signed or encrypted PDFs requiring a turn are left untouched.
 
 See the [OCR profile and example guide](ocr-samples/OCR提示词与案例使用指南.md) (Chinese) for purchase contracts, quotations, delivery notes, and other forms.
 

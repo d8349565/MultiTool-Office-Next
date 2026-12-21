@@ -15,7 +15,7 @@ import base64
 import math
 import hashlib
 from collections import OrderedDict
-from pdf_ocr import TextPage, read_rows, read_text, scan_angle, text_layout
+from pdf_ocr import TextPage, label_evidence, read_rows, read_text, scan_angle, text_layout, vertical_turn
 
 PROTOCOL = 1
 MAX_PIXELS = 24_000_000
@@ -194,6 +194,7 @@ def prepare_pdf(page, number, scale, regions, get_engine, prefer_text):
     image.info["rotation"] = angle
     image.info["fastDetection"] = fast_detection
     image.info["orientationUncertain"] = not certain
+    image.info["scan"] = layout is None
     return image
 
 
@@ -253,13 +254,65 @@ def timed_images(iterator, timings):
             yield item
 
 
-def recognize_images(get_engine, iterator, regions, request_id, timings, fast_regions, fast_pages):
+def check_scan_direction(engine, number, image, regions, timings, limit, lines, anchors, keywords):
+    """Only publish text, coordinates and dimensions from one verified orientation."""
+    angle = image.info["rotation"]
+    uncertain = image.info["orientationUncertain"]
+    hits, has_labels, other_label, vertical = label_evidence(lines, regions, number, anchors, keywords)
+    if hits:
+        return lines, angle, uncertain
+    turn = vertical_turn(engine, image, vertical or lines)
+    sideways = round(angle/90) % 2
+    suspect_box = regions and (not lines or other_label or all(l["score"] < .85 for l in lines))
+    # The aspect ratio may justify checking a missed label, never rotating by itself.
+    check_box = regions and (image.width > image.height or sideways)
+    if not turn and not (has_labels and (uncertain or suspect_box or check_box)):
+        return lines, angle, uncertain
+
+    # Check the same normalized regions on upright candidate pages. Never search
+    # the whole document to fill a box. Never combine results from different turns.
+    def reread(delta, detection_limit):
+        with image.rotate(delta, expand=True) as corrected:
+            return recognize_page(engine, number, corrected, regions, timings, detection_limit)
+
+    def readable(rows):
+        for row in rows:
+            xs, ys = zip(*row["box"])
+            if row["score"] >= .85 and len(row["text"]) >= 2 and max(xs)-min(xs) > 1.6*(max(ys)-min(ys)):
+                return True
+        return False
+
+    # On full pages line OCR also decodes upside-down text. Use the classifier
+    # on vertical labels to disambiguate the two turns before re-reading.
+    candidates = [turn] if turn and (not regions or not has_labels) else [90, 270]
+    if sideways and has_labels and regions:
+        candidates.append(180)  # Original 90 vs. 270 decision may have been reversed.
+    probe_limit = 576 if regions else 960
+    choices = []
+    for delta in candidates:
+        trial = reread(delta, probe_limit)
+        found = label_evidence(trial, regions, number, anchors, keywords)[0]
+        if found or (turn == delta and not has_labels and readable(trial)):
+            choices.append((len(found), delta, trial))
+    choices.sort(reverse=True, key=lambda choice: choice[0])
+    if choices and (len(choices) == 1 or choices[0][0] > choices[1][0]):
+        _, delta, result = choices[0]
+        if probe_limit != limit:
+            result = reread(delta, limit)
+        valid = bool(label_evidence(result, regions, number, anchors, keywords)[0]) if has_labels else readable(result)
+        if valid:
+            timings["orientationRetries"] = timings.get("orientationRetries", 0) + 1
+            return result, (angle+delta) % 360, False
+    return lines, angle, bool(uncertain or turn or suspect_box or choices)
+
+
+def recognize_images(get_engine, iterator, regions, request_id, timings, fast_regions, fast_pages,
+                     anchors=None, keywords=()):
     for number, image in iterator:
         started = time.monotonic()
         native = isinstance(image, TextPage)
         angle = image.rotation if native else image.info.get("rotation", 0)
-        if angle:
-            timings["rotatedPages"] += 1
+        uncertain = False
         if native:
             timings["textPages"] += 1
             lines = image.lines
@@ -272,14 +325,22 @@ def recognize_images(get_engine, iterator, regions, request_id, timings, fast_re
                 elif not regions and fast_pages and image.info.get("fastDetection") and max(image.size) > 960:
                     limit = 960
                     timings["fastPages"] += 1
-                lines = recognize_page(get_engine(), number, image, regions, timings, limit)
+                engine = get_engine()
+                lines = recognize_page(engine, number, image, regions, timings, limit)
+                if image.info.get("scan"):
+                    lines, angle, uncertain = check_scan_direction(
+                        engine, number, image, regions, timings, limit, lines, anchors or {}, keywords)
                 if uncertain:
                     for line in lines:
                         line["orientation_uncertain"] = True
             finally:
                 image.close()
+        if angle:
+            timings["rotatedPages"] += 1
         lines.sort(key=lambda line: (sum(p[1] for p in line["box"]) // 60, sum(p[0] for p in line["box"])))
-        emit(request_id, "page", lines=lines, page=number, rotation=angle, source="text" if native else "ocr",
+        # PDF /Rotate is clockwise. Do not encode a small deskew as a page turn.
+        turn = 0 if uncertain else (-round(angle/90)*90) % 360
+        emit(request_id, "page", lines=lines, page=number, rotation=angle, pdfTurn=turn, source="text" if native else "ocr",
              elapsedMs=round((time.monotonic() - started) * 1000))
         timings["pagesProcessed"] += 1
 
@@ -403,6 +464,11 @@ def main(inference_threads=2, reuse_recognition_memory=False, parallel_batch=Fal
                 raise ValueError("OCR 协议版本不兼容")
             if request.get("op") == "shutdown":
                 return
+            if request.get("op") == "save_upright":
+                from pdf_ocr import save_upright
+                save_upright(Path(request["path"]), Path(request["destination"]), request["turns"])
+                emit(request_id, "saved")
+                continue
             if request.get("op") == "file_preview":
                 from file_preview import preview_file
                 page = int(request.get("page", 1))
@@ -445,7 +511,8 @@ def main(inference_threads=2, reuse_recognition_memory=False, parallel_batch=Fal
                            get_engine=get_engine, prefer_text=request.get("preferText", True))
             with contextlib.closing(timed_images(pages, timings)) as iterator:
                 recognize_images(get_engine, iterator, regions, request_id, timings,
-                                 request.get("fastRegions", False), request.get("fastPages", False))
+                                 request.get("fastRegions", False), request.get("fastPages", False),
+                                 request.get("orientationAnchors"), request.get("orientationKeywords", ()))
             timings["workerCpuMs"] = (time.process_time() - cpu_started) * 1000
             emit(request_id, "done", timings={key: round(value) for key, value in timings.items()})
         except Exception as error:

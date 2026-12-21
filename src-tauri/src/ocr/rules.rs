@@ -618,16 +618,25 @@ pub fn extract(lines:&[OcrLine],p:&OcrProfile,logs:&mut Vec<String>)->(BTreeMap<
             } else {
                 result.review = false;
             }
-            // A valid format alone cannot tell which box a sideways page came from.
-            if !p.regions.is_empty()&&result.evidence.iter().any(|&i|lines[i].orientation_uncertain
-                &&matching_anchor(&lines[i].text,&f.anchors).is_none()){
+            // Preserve the candidate in diagnostics only. A suspect crop must not
+            // become part of the proposed filename, even while pending review.
+            if result.evidence.iter().any(|&i|{
+                let l=&lines[i];
+                l.orientation_uncertain && ((!p.regions.is_empty()&&matching_anchor(&l.text,&f.anchors).is_none())
+                    ||rect(l).is_some_and(|(x,y,r,b)|b-y>1.6*(r-x)))
+            }){
+                result.value.clear();
+                result.source="missing".into();
+                result.confidence=None;
                 result.review=true;
-                reasons.push("页面方向无法确认，画框内缺少字段标签，请核对后再改名".into());
+                reasons.push("页面方向或字段位置无法确认，已排除此候选值，请核对后再改名".into());
+                logs.push(format!("[决策: {}] 方向未确认，候选值未用于命名",f.key));
+            }else{
+                logs.push(format!("[决策: {}] 采纳本地规则提取：{} ({})",f.key,result.value,
+                    result.confidence.map_or_else(||"PDF 原文".into(),|v|format!("置信度 {v}"))));
             }
-            logs.push(format!("[决策: {}] 采纳本地规则提取：{} ({})",f.key,result.value,
-                result.confidence.map_or_else(||"PDF 原文".into(),|v|format!("置信度 {v}"))));
         }
-        if result.value.is_empty(){
+        if result.value.is_empty()&&!result.review{
             result.value=f.fallback.clone();result.source="missing".into();result.review=f.required||!f.fallback.is_empty();
             if f.required{reasons.push("必填字段未识别到内容".into());}
         }

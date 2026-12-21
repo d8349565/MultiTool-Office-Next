@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "office-next"
-version = "2026.1221.2100"
+version = "2026.1221.2229"
 dependencies = [
  "base64 0.22.1",
  "chrono",

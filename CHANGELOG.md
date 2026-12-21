@@ -1,5 +1,23 @@
 # 变更日志
 
+## v0.7.1 - 2026-12-21
+
+### Improvements
+
+- OCR now rechecks page orientation when scanner stamps or sideways text interfere with field boxes. Uncertain values stay out of proposed filenames.
+- When renaming a PDF, the app saves confirmed 90°, 180° and 270° corrections on recognized pages. The original moves to the adjacent `OCR 原件备份` folder. Keep the backup to restore the original filename and contents from rename history.
+
+### 修复与改进
+
+- 修复横放扫描件可能误读归档字样的问题。发现文字方向或字段位置异常时，会转正整页重新识别，无法确认的候选值不再用于命名。
+- 改名时会把识别页已确认的 90°、180° 或 270° 旋转写入 PDF，重新打开仍保持正向。原件移入同目录的「OCR 原件备份」，请保留备份，以便从「改名记录」恢复原文件名和内容。
+
+### Compatibility / 使用说明
+
+- Run OCR again for older results. Recognition alone leaves files unchanged. Slight skew correction is for recognition only. Signed or encrypted PDFs requiring rotation are skipped.
+- 旧任务需重新识别才能保存方向。「仅识别」不改文件，轻微倾斜仅在识别时校正。需要转正的签名或加密 PDF 会跳过改名。
+- Windows x64 · Microsoft Edge WebView2 · Application build / 应用构建版本 `2026.1221.2229`。
+
 ## v0.7.0 - 2026-12-21
 
 ### Improvements

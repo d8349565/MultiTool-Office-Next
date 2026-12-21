@@ -28,7 +28,8 @@ export interface OcrFileDiagnostics {
   timings?: OcrTimings | null;
 }
 export interface OcrTimings {
-  engine: {modelLoadMs:number;renderMs:number;inferenceMs:number;detectMs:number;classifyMs:number;recognizeMs:number;workerCpuMs:number;pagesProcessed:number;requests:number;textPages?:number;rotatedPages?:number;fastPages?:number} | null;
+  pdfTurns?:Record<string,90|180|270>;
+  engine: {modelLoadMs:number;renderMs:number;inferenceMs:number;detectMs:number;classifyMs:number;recognizeMs:number;workerCpuMs:number;pagesProcessed:number;requests:number;textPages?:number;rotatedPages?:number;fastPages?:number;orientationRetries?:number} | null;
   inferenceThreads?:number|null;reuseRecognitionMemory?:boolean;workerStartMs:number;fingerprintMs:number;profileMatchMs:number;extractMs:number;reusedPages:number;saveMs:number | null;
   regionFastPath?:boolean;regionFallback?:boolean;pageFallback?:boolean;
   classificationFastPath?:boolean;classificationFallback?:boolean;
@@ -63,7 +64,10 @@ export function mergeOcrProgress(task:OcrTask,progress:OcrTaskProgress):OcrTask 
 export const defaultWorkflow:OcrWorkflowOptions={exportFormat:'none',exportDirectory:'',rename:'apply',renameConfirmed:false};
 // Clicking the explicitly labelled action authorizes this task's rename step.
 export const oneClickWorkflow=(options:OcrWorkflowOptions):OcrWorkflowOptions=>({...options,rename:'apply',renameConfirmed:true});
-export interface OcrRenameItem { fileId: string; original: string; target: string; status: string; error: string; warning?:string }
+export interface OcrRenameItem {
+  fileId: string; original: string; target: string; status: string; error: string; warning?:string;
+  pdf?:{turns:Record<string,90|180|270>;backup:string};
+}
 export interface OcrRenameBatch { id: string; taskId: string; status: string; items: OcrRenameItem[]; summary?:{success:number;failed:number;pending:number;blocked:number} }
 export function completedOcrFileIds(task:OcrTask,batches:OcrRenameBatch[]):string[] {
   if(['queued','running'].includes(task.status))return [];

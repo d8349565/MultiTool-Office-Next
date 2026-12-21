@@ -61,6 +61,9 @@ fn bound_fields_do_not_trust_unlabelled_text_when_page_orientation_is_unclear() 
     value.orientation_uncertain=true;
     let (fields, decisions)=extract(&[value.clone()], &profile, &mut vec![]);
     assert!(fields["项目名称"].review);
+    assert!(fields["项目名称"].value.is_empty());
+    assert_eq!(decisions[0].local_candidate.as_deref(),Some("设备维修"));
+    assert_eq!(fields["项目名称"].source,"missing");
     assert!(decisions[0].review_reason.as_ref().unwrap().contains("方向"));
     value.orientation_uncertain=false;
     value.pdf_text=true;

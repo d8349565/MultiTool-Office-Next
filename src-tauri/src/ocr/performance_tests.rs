@@ -54,12 +54,18 @@ fn dense_batch_benchmark() {
     let split = std::env::var_os("OCR_BENCH_SPLIT").is_some();
     assert!(!split || lanes > 0);
     let queues = if split { lanes } else { 1 };
-    let profile: OcrProfile = serde_json::from_value(json!({
+    let mut profile: OcrProfile = serde_json::from_value(json!({
         "id":"benchmark","name":"合成巡检记录","pages":"all","dpi":160,
         "fields":[{"key":"项目名称","anchors":["项目名称"],"stripPrefixes":["项目名称"]}],
         "filenamePattern":"{项目名称}_{原文件名}"
     }))
     .unwrap();
+    // Optional integration check for generated, sideways forms with a scanner stamp.
+    let boxed = std::env::var_os("OCR_BENCH_BOXED").is_some();
+    if boxed {
+        profile.keywords=vec!["项目名称".into()];
+        profile.regions=vec![OcrRegion{page:0,x:0.04,y:0.066,width:0.42,height:0.07,field_key:Some("项目名称".into())}];
+    }
     rules::validate(&profile).unwrap();
     let mut jobs = Vec::new();
     for lane in 0..queues {
@@ -88,12 +94,12 @@ fn dense_batch_benchmark() {
             let path = dir.join(&name);
             let source = if unique_inputs { originals.join(&name) } else { originals.join(format!("sheet-{:02}.pdf",i%12+1)) };
             fs::copy(source, &path).unwrap();
-            json!({"id":uuid::Uuid::new_v4().to_string(),"path":path,"originalName":name,"profile":profile,
+            json!({"id":uuid::Uuid::new_v4().to_string(),"path":path,"originalName":name,"profile":(!boxed).then_some(&profile),
                 "status":"queued","lines":[],"fields":{},"proposedName":"","error":"","warning":"","reviewed":false,"elapsedMs":0})
         }).collect();
         let id = uuid::Uuid::new_v4().to_string();
         let task: OcrTask = serde_json::from_value(json!({"id":id,"created":1,"status":"queued","profiles":[profile],
-            "useJev":false,"concurrency":if split {1} else {lanes},"files":files,"workflow":{"enabled":true,
+            "useJev":false,"autoMatch":boxed,"concurrency":if split {1} else {lanes},"files":files,"workflow":{"enabled":true,
             "options":{"exportFormat":"none","rename":"apply","renameConfirmed":true}}})).unwrap();
         state.ocr.save_task(&task).unwrap();
         state
@@ -138,10 +144,43 @@ fn dense_batch_benchmark() {
             if lanes > 0 { assert_eq!(peak, if split { 1 } else { lanes.min(task.files.len()) }); }
             let elapsed = workflow_end.into_inner().unwrap().duration_since(workflow_start.into_inner().unwrap());
             measurements.lock().unwrap().push((peak, elapsed.as_secs_f64()));
-            task.files.iter().map(|f|json!({"original":f.original_name,"name":f.proposed_name,"status":f.status,"elapsedMs":f.elapsed_ms,
+            let results=task.files.iter().map(|f|json!({"original":f.original_name,"name":f.proposed_name,"status":f.status,"elapsedMs":f.elapsed_ms,
                 "renamed":Path::new(&f.path).file_name().unwrap().to_string_lossy()==f.proposed_name && Path::new(&f.path).is_file(),
                 "field":f.fields.get("项目名称").map(|v|&v.value),"lines":f.lines.len(),
-                "pages":f.lines.iter().map(|l|l.page).collect::<HashSet<_>>().len()})).collect::<Vec<_>>()
+                "pages":f.lines.iter().map(|l|l.page).collect::<HashSet<_>>().len()})).collect::<Vec<_>>();
+            if std::env::var_os("OCR_BENCH_VERIFY_UNDO").is_some(){
+                let batch_id=task.workflow.rename_batch_id.clone();
+                for item in &data.batches[&batch_id].items {
+                    if let Some(change)=&item.pdf{
+                        assert_eq!(store::fingerprint(Path::new(&change.backup)).unwrap(),item.fingerprint);
+                        assert_eq!(store::fingerprint(Path::new(&item.target)).unwrap(),change.output_fingerprint);
+                    }
+                }
+                drop(data);
+                // Use the persisted task and rename history just as after an app restart.
+                let restored=OcrStore::open(&state.dir, state.ocr.exe.clone()).unwrap();
+                let restored=restored.data.into_inner().unwrap();
+                for item in &restored.batches[&batch_id].items {
+                    let file=restored.tasks[&id].files.iter().find(|f|f.id==item.file_id).unwrap();
+                    assert_eq!(file.fingerprint,pdf_output::current_hash(item,true));
+                    assert!(pdf_output::plan(file,Path::new(&file.path)).is_none());
+                }
+                *state.ocr.data.lock().unwrap()=restored;
+                let undone=apply_rename(&state,batch_id,true,None,&mut None).unwrap();
+                assert_eq!(undone.summary.success,results.len());
+                let reopened=OcrStore::open(&state.dir,state.ocr.exe.clone()).unwrap();
+                let reopened=reopened.data.lock().unwrap();
+                for item in undone.items{
+                    assert_eq!(store::fingerprint(Path::new(&item.original)).unwrap(),item.fingerprint);
+                    let file=reopened.tasks[&id].files.iter().find(|f|f.id==item.file_id).unwrap();
+                    assert_eq!(file.path,item.original);
+                    assert_eq!(file.fingerprint,item.fingerprint);
+                    if let Some(change)=&item.pdf{
+                        assert_eq!(pdf_output::plan(file,Path::new(&file.path)).unwrap().turns,change.turns);
+                    }
+                }
+            }
+            results
         })).collect();
         handles
             .into_iter()
@@ -215,6 +254,7 @@ fn fast_region_detection_requires_local_anchored_fields_and_bound_regions(){
 #[test]
 fn header_probe_is_only_used_when_no_competing_profile_can_change_the_match(){
     let whole=OcrProfile{keywords:vec!["报价单".into()],..Default::default()};
+    assert_eq!(first_page_probe(&[whole.clone()]).keywords,whole.keywords);
     assert!(first_page_probe(&[whole.clone()]).regions.is_empty());
     let quote=OcrProfile{regions:vec![OcrRegion{page:1,x:0.0,y:0.0,width:0.5,height:0.5,field_key:None}],..whole};
     assert_eq!(first_page_probe(&[quote.clone()]).regions.len(),1);

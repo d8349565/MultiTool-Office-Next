@@ -67,7 +67,19 @@ impl Worker{
         let(tx,rx)=mpsc::channel();std::thread::spawn(move||{let mut reader=BufReader::new(output);loop{let mut data=Vec::new();let result=std::io::Read::take(&mut reader,8_000_001).read_until(b'\n',&mut data);match result{Ok(0)=>break,Ok(_)if data.len()>8_000_000=>{let _=tx.send(Err("OCR 单页输出过大".into()));break;},Ok(_)=>{if tx.send(serde_json::from_slice(&data).map_err(|_|"OCR 返回无效消息".into())).is_err(){break;}},Err(e)=>{let _=tx.send(Err(e.to_string()));break;}}}});
         Ok(Self{child,input,rx,pending_preview:None,settings})
     }
+    pub(super) fn save_upright(&mut self, path:&Path, destination:&Path, change:&OcrPdfChange)->Result<(),String>{
+        let id=uuid::Uuid::new_v4().to_string();
+        let body=json!({"version":1,"op":"save_upright","id":id,"path":path,"destination":destination,"turns":change.turns});
+        writeln!(self.input,"{body}").and_then(|_|self.input.flush()).map_err(|e|format!("PDF 转正请求失败：{e}"))?;
+        let reply=self.rx.recv_timeout(Duration::from_secs(120)).map_err(|_|"PDF 转正写入超时或引擎退出")??;
+        if reply["id"]!=id||reply["version"]!=1{return Err("PDF 转正响应不匹配".into());}
+        if reply["kind"]!="saved"{return Err(reply["error"].as_str().unwrap_or("无法写入 PDF 方向").into());}
+        Ok(())
+    }
     pub fn recognize(&mut self,path:&str,p:&OcrProfile,skip:&[u32],cancel:&AtomicBool,timings:&mut OcrTimings,fast_regions:bool,mut page:impl FnMut(Vec<OcrLine>)->Result<(),String>)->Result<(),String>{
+        let pdf=Path::new(path).extension().is_some_and(|e|e.eq_ignore_ascii_case("pdf"));
+        // Only an explicitly reused page may inherit the first-page probe's decision.
+        timings.pdf_turns.retain(|number,_|pdf&&skip.contains(number));
         // A retry keeps the same page and region boundaries, but bypasses both shortcuts.
         let precise=timings.region_fallback||timings.page_fallback
             ||(timings.classification_fallback&&p.fields.is_empty());
@@ -75,7 +87,10 @@ impl Worker{
             &&p.fields.iter().all(|f|!f.anchors.is_empty()&&!f.multiple)
             &&Path::new(path).extension().is_some_and(|s|s.eq_ignore_ascii_case("pdf"));
         let id=uuid::Uuid::new_v4().to_string();
+        let anchors=p.fields.iter().map(|field|(&field.key,&field.anchors)).collect::<std::collections::BTreeMap<_,_>>();
+        let probe_keywords=if p.fields.is_empty(){p.keywords.as_slice()}else{&[]};
         let body=json!({"version":1,"op":"recognize","id":id,"path":path,"pages":p.pages,"dpi":p.dpi,
+            "orientationAnchors":anchors,"orientationKeywords":probe_keywords,
             "skip":skip,"regions":p.regions,"fastRegions":fast_regions,"fastPages":fast_pages,"preferText":!precise});
         writeln!(self.input,"{body}").and_then(|_|self.input.flush()).map_err(|e|format!("OCR 输入管道错误：{e}"))?;
         let mut last=Instant::now();let started=Instant::now();
@@ -87,6 +102,14 @@ impl Worker{
                 Ok(Ok(mut v))=>{
                     if v["id"]!=id||v["version"]!=1{return Err("OCR 协议校验失败".into());}
                     last=Instant::now();
+                    if pdf && v["kind"]=="page" {
+                        let number=v["page"].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|*n>0).ok_or("OCR 返回的页码无效")?;
+                        match v["pdfTurn"].as_u64() {
+                            Some(turn @ (90|180|270))=>{timings.pdf_turns.insert(number,turn as u16);}
+                            Some(0)=>{timings.pdf_turns.remove(&number);}
+                            _=>return Err("OCR 返回的 PDF 方向无效，请更新识别组件".into()),
+                        }
+                    }
                     if matches!(v["kind"].as_str(),Some("done"|"error"))&&!v["timings"].is_null(){
                         let measured:OcrEngineTimings=serde_json::from_value(v["timings"].take()).map_err(|_|"OCR 返回无效计时".to_owned())?;
                         timings.engine.get_or_insert_with(Default::default).add(measured);

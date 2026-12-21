@@ -1,14 +1,47 @@
 """Page preparation for OCR and its region editor. No source PDF is rewritten."""
 import ctypes
 import math
+import os
 import time
 import unicodedata
+from contextlib import closing
 from typing import NamedTuple
 
 
 class TextPage(NamedTuple):
     lines: list
     rotation: int  # Additional counterclockwise correction after the PDF's /Rotate.
+
+
+def save_upright(source, destination, turns):
+    """Write only to a new staging file, preserving vector text and the source PDF."""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    if not turns or not isinstance(turns, dict) or source.suffix.lower() != ".pdf" or destination.suffix != ".pdf":
+        raise ValueError("PDF 转正参数无效")
+    with closing(pdfium.PdfDocument(str(source))) as doc:
+        if raw.FPDF_GetSignatureCount(doc) != 0 or raw.FPDF_GetSecurityHandlerRevision(doc) != -1:
+            raise ValueError("签名或加密 PDF 不能安全写入方向，已保留原件")
+        count = len(doc)
+        expected = {}
+        for key, delta in turns.items():
+            number = int(key)
+            if str(number) != key or not 1 <= number <= count or type(delta) is not int or delta not in (90, 180, 270):
+                raise ValueError("无效的 PDF 页码或转正角度")
+            with closing(doc[number-1]) as page:
+                expected[number] = (page.get_rotation() + delta) % 360
+                page.set_rotation(expected[number])
+        with destination.open("xb") as stream:
+            doc.save(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+    with closing(pdfium.PdfDocument(str(destination))) as saved:
+        if len(saved) != count:
+            raise ValueError("转正后 PDF 页数不符")
+        for number, rotation in expected.items():
+            with closing(saved[number-1]) as page:
+                if page.get_rotation() != rotation:
+                    raise ValueError(f"第 {number} 页转正未生效")
 
 
 def text_layout(page, scale):
@@ -144,9 +177,20 @@ def scan_angle(bitmap, scale, get_engine):
 
     lines.sort(key=lambda l: -l[2])
     lines = lines[:40]
-    axis = max((l[0] for l in lines), key=lambda a: sum(l[2] for l in lines if abs(distance(l[0], a)) < 3))
+    def support(a):
+        # An upright scanner stamp may be longer than all visible lines of the
+        # sideways document. Count how much of the page the baselines span.
+        group = [l for l in lines if abs(distance(l[0], a)) < 3]
+        dx, dy = -math.sin(math.radians(a)), math.cos(math.radians(a))
+        offsets = [x*dx+y*dy for _, (x, y), _, _ in group]
+        extent = abs(dx)*gray.shape[1]+abs(dy)*gray.shape[0]
+        span_fraction = (max(offsets)-min(offsets))/extent
+        return sum(l[2] for l in group) * (1 + min(3, 4*span_fraction))
+
+    axis = max((l[0] for l in lines), key=support)
     inliers = [l for l in lines if abs(distance(l[0], axis)) < 3]
-    if sum(l[2] for l in inliers) < 0.6 * sum(l[2] for l in lines):
+    others = [l for l in lines if abs(distance(l[0], axis)) >= 3]
+    if others and support(axis) < 1.5*max(support(l[0]) for l in others):
         return 0, False, False
     angle = axis + float(np.median([distance(l[0], axis) for l in inliers]))
     if abs(angle - round(angle/90)*90) < 0.6:
@@ -174,6 +218,77 @@ def scan_angle(bitmap, scale, get_engine):
     heights = [line[3] - span + 1 for line in inliers]
     legible = certain and min(heights) * 960 / max(gray.shape) >= 12
     return round(angle % 360, 2), legible, certain
+
+
+def label_evidence(lines, regions, number, anchors, keywords):
+    """Check field locations without mistaking a decoded vertical label for an upright page."""
+    def clean(s):
+        return "".join(unicodedata.normalize("NFKC", s).casefold().split())
+
+    boxes = [r for r in regions if r["page"] in (0, number)]
+    targets = {}
+    for key in set(anchors) | {r.get("fieldKey") for r in boxes}:
+        if not key:
+            continue
+        bound = [r for r in regions if r.get("fieldKey") == key]
+        areas = [r for r in bound if r["page"] in (0, number)] if bound else boxes
+        if bound and not areas:
+            continue
+        labels = [clean(a) for a in anchors.get(key, [key]) if len(clean(a)) >= 2]
+        if labels:
+            targets[key] = (areas, labels)
+    words = [clean(k) for k in keywords if len(clean(k)) >= 2] if number == 1 else []
+    matches, vertical = set(), []
+    other_label = False
+    for line in lines:
+        if line["score"] < 0.85:
+            continue
+        xs, ys = zip(*line["box"])
+        w, h = line["page_size"]
+        x, y = (min(xs)+max(xs))/(2*w), (min(ys)+max(ys))/(2*h)
+        def contains(area):
+            return area["x"] <= x <= area["x"]+area["width"] and area["y"] <= y <= area["y"]+area["height"]
+        if boxes and not any(map(contains, boxes)):
+            continue
+        value = clean(line["text"])
+        label, colon, _ = value.partition(":")
+        if colon and any(c.isalpha() for c in label):
+            other_label = True
+        found = {key for key, (areas, labels) in targets.items()
+                 if (not areas or any(map(contains, areas))) and value.startswith(tuple(labels))}
+        if any(word in value for word in words):
+            found.add("")  # First-page classification only, never decide a profile here.
+        if found and max(ys)-min(ys) > 1.6*(max(xs)-min(xs)):
+            vertical.append(line)
+        else:
+            matches.update(found)
+    return matches, bool(targets or words), other_label, vertical
+
+
+def vertical_turn(engine, image, lines):
+    """A recognizer can read a rotated word while leaving its box vertical."""
+    import numpy as np
+    tall, horizontal = [], 0
+    for line in lines:
+        if len(line["text"]) < 2:
+            continue
+        xs, ys = zip(*line["box"])
+        w, h = max(xs)-min(xs), max(ys)-min(ys)
+        if h > 1.6*w and w >= 5:
+            tall.append((h, (int(min(xs)), int(min(ys)), math.ceil(max(xs)), math.ceil(max(ys)))))
+        elif w > 1.6*h:
+            horizontal += w
+    if not tall or sum(t[0] for t in tall) < horizontal*1.5:
+        return None
+    strips = []
+    for _, box in sorted(tall, reverse=True)[:6]:
+        with image.crop(box) as part:
+            strips.append(np.ascontiguousarray(np.rot90(np.asarray(part))))
+    _, votes, _ = engine.text_cls(strips)
+    signs = [1 if label == "0" else -1 for label, score in votes if score >= .90]
+    if abs(sum(signs)) <= len(strips)/2:
+        return None
+    return 90 if sum(signs) > 0 else 270
 
 
 def deskew(image, angle, max_pixels):

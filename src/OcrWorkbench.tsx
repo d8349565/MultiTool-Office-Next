@@ -241,6 +241,7 @@ export default function OcrWorkbench({visible,incoming,onConsumed,onDiagnose}:{v
               <Button icon={<Scan/>} disabled={busy||!data.engineReady} onClick={()=>triggerStart()}>仅识别</Button><Button appearance="primary" icon={<Check/>} disabled={busy||!data.engineReady} onClick={()=>triggerStart(undefined,true)}>一键识别并改名 · {paths.length}</Button>
             </div>
           </header>
+          {paths.some(path=>/\.pdf$/i.test(path))&&<div className="ocr-workflow-status">改名时会转正已确认横放或倒置的 PDF 页面，原件保存在同目录的「OCR 原件备份」。仅识别不会修改文件。</div>}
           <div className="ocr-table-scroll"><table><thead><tr><th style={{width:44,textAlign:'center'}}>#</th><th style={{width:'38%'}}>文件名称</th><th style={{width:'auto'}}>所在文件夹</th><th style={{width:90}}>历史记录</th><th style={{width:60,textAlign:'center'}}>操作</th></tr></thead><tbody>{paths.map((p,idx)=>{const isRecheck=allIdentifiedPaths.has(p.toLowerCase());return <tr key={p}><td className="muted" style={{textAlign:'center'}}>{idx+1}</td><td><strong>{basename(p)}</strong></td><td className="muted" title={p} style={{fontSize:11}}>{dirname(p)}</td><td>{isRecheck?<span className="ocr-tag warning">曾识别过</span>:null}</td><td style={{textAlign:'center'}}><IconButton label={`移除 ${basename(p)}`} onClick={()=>setPaths(v=>v.filter(x=>x!==p))}><X/></IconButton></td></tr>;})}</tbody></table></div>
         </section>
       ):!task?(
@@ -339,7 +340,7 @@ export default function OcrWorkbench({visible,incoming,onConsumed,onDiagnose}:{v
       <section className="ocr-setting-section">
         <h3>一键任务</h3>
         <div className="ocr-setup-row"><label>结果导出<select value={workflow.exportFormat} onChange={e=>setWorkflow(v=>({...v,exportFormat:e.target.value as OcrWorkflowOptions['exportFormat']}))}><option value="none">不自动导出</option>{exportOptions.map(opt=><option key={opt.format} value={opt.format}>{opt.label}</option>)}</select></label>{workflow.exportFormat!=='none'&&<><Button disabled={busy} onClick={()=>void run(async()=>{if(!desktop)throw new Error('自动导出需要桌面版选择本机文件夹。');const directory=await pick(true);if(directory)setWorkflow(v=>({...v,exportDirectory:directory}));})}>选择导出文件夹</Button><span className="ocr-output-directory" title={workflow.exportDirectory}>{workflow.exportDirectory||'尚未选择导出位置'}</span></>}</div>
-        <p className="ocr-policy">点击“一键识别并改名”后，按当前配置连续完成 OCR 和重命名，无需再点击改名或确认名称；同名自动加序号，不覆盖原文件。需复核、失败和冲突项集中保留，执行记录可撤销。“仅识别”保留原分步流程。</p>
+        <p className="ocr-policy">一键改名会按配置识别并命名文件，同名自动加序号。确认需要转正的 PDF 会保存页面方向，原件移入同目录的「OCR 原件备份」。请保留备份，以便从「改名记录」撤销。仅识别不会修改文件。</p>
       </section>
       <section className="ocr-setting-section">
         <h3>列表显示</h3>
@@ -620,7 +621,9 @@ function ResultDetail({file,disabled,onSave,onOpen,onClose,onDiagnose}:{file:Ocr
                         ] as const).map(([label,ms])=><div className="ocr-timing-metric-item" key={label}><span>{label}</span><strong>{ms==null?'未记录':`${ms}ms`}</strong></div>)}
                       </div>
                       {engine&&<p className="muted">累计处理 {engine.pagesProcessed} 页 · 复用 {diag.timings.reusedPages} 页{!textOnly&&diag.timings.inferenceThreads!=null&&` · 本文件使用 ${diag.timings.inferenceThreads} 个推理线程`} · OCR 进程累计 CPU 时间 {engine.workerCpuMs}ms</p>}
-                      {engine?.rotatedPages?<p className="muted">识别前已摆正页面，原 PDF 内容保持不变。</p>:null}
+                      {engine?.orientationRetries?<p className="muted">已根据文字方向或字段位置转正整页并重新识别。</p>
+                        :engine?.rotatedPages?<p className="muted">已按校正后的方向识别页面。</p>:null}
+                      {diag.timings.pdfTurns&&<p className="muted">执行改名时将转正 {Object.keys(diag.timings.pdfTurns).length} 页，并在「OCR 原件备份」保留原件。</p>}
                       {(diag.timings.regionFallback||diag.timings.pageFallback)&&<p className="muted">字段需要核对，已按原页码和识别区域重新识别。</p>}
                       {!textOnly&&diag.timings.regionFastPath&&!diag.timings.regionFallback&&<p className="muted">按指定区域提取，保留原清晰度。</p>}
                       {diag.timings.classificationFastPath&&<p className="muted">{diag.timings.classificationFallback?'首页上部未匹配，已补充完整首页探测。':'唯一候选配置已在首页上部命中。'}</p>}

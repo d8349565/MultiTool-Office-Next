@@ -23,6 +23,42 @@ from pdf_ocr import TextPage, text_layout, read_text
 
 
 class WorkerRecognitionTest(unittest.TestCase):
+    def test_saved_copy_composes_existing_pdf_rotations_without_rasterizing(self):
+        import pypdfium2 as pdf
+        import pypdfium2.raw as raw
+        from pdf_ocr import save_upright
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/"source.pdf"
+            output = Path(folder)/"upright.pdf"
+            doc = pdf.PdfDocument.new()
+            for angle in (90, 270, 180, 0, 90):
+                p = doc.new_page(480, 650)
+                text = raw.FPDFPageObj_NewTextObj(doc, b"Helvetica", 16)
+                buf = ctypes.create_string_buffer("Reference: A112".encode("utf-16-le") + b"\0\0")
+                self.assertTrue(raw.FPDFText_SetText(text, ctypes.cast(buf, raw.FPDF_WIDESTRING)))
+                raw.FPDFPageObj_Transform(text, 1, 0, 0, 1, 80, 560)
+                raw.FPDFPage_InsertObject(p, text)
+                p.set_rotation(angle)
+                p.gen_content()
+                p.close()
+            doc.save(source)
+            doc.close()
+            original = source.read_bytes()
+            turns = {"1":270, "2":90, "3":180}
+            save_upright(source, output, turns)
+            saved = pdf.PdfDocument(output)
+            try:
+                self.assertEqual([page.get_rotation() for page in saved], [0, 0, 0, 0, 90])
+                self.assertEqual(saved[0].get_textpage().get_text_range(), "Reference: A112")
+            finally:
+                saved.close()
+            with self.assertRaises(FileExistsError):
+                save_upright(source, output, turns)
+            for bad in ({"0":90}, {"6":90}, {"1":45}, {"1":0}):
+                with self.assertRaises(ValueError):
+                    save_upright(source, Path(folder)/"invalid.pdf", bad)
+            self.assertEqual(source.read_bytes(), original)
+
     def test_cpu_set_hint_requires_a_single_unrestricted_hybrid_group(self):
         import struct
         def cpu(i, level, group=0, flags=0):
@@ -128,6 +164,61 @@ class WorkerRecognitionTest(unittest.TestCase):
             with page:
                 self.assertTrue(page.info["orientationUncertain"])
                 self.assertEqual(page.info["rotation"], 0)
+
+    def test_sideways_pages_with_upright_scanner_marks_use_the_correct_field(self):
+        from unittest.mock import patch
+        from worker import recognize_images
+        font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 32)
+        pages = []
+        for turn in (90, 270):
+            with Image.new("RGB", (1100, 1600), "white") as upright:
+                draw = ImageDraw.Draw(upright)
+                draw.text((80, 130), "项目名称：设备维修", font=font, fill="black")
+                draw.text((550, 1320), "签收单位：仓储中心", font=font, fill="black")
+                page = upright.rotate(turn, expand=True)
+            ImageDraw.Draw(page).text((95, 92), "归档编号：扫描存档记录 2026-12-20", font=font, fill="black")
+            pages.append(page)
+        buf = io.BytesIO()
+        pages[0].save(buf, format="PDF", save_all=True, append_images=pages[1:], resolution=150, quality=93)
+        for page in pages:
+            page.close()
+        engine = create_engine(True, 4)
+        region = dict(page=0, x=.04, y=.066, width=.42, height=.07, fieldKey="事项")
+        def read(fast, probe=False, full=False):
+            box = dict(page=1, x=0., y=0., width=1., height=.25) if probe else region
+            boxes = [] if full else [box]
+            iterator = images(buf.getvalue(), "1" if probe else "all", 160, set(), boxes, get_engine=lambda: engine)
+            times = dict.fromkeys(("detectMs", "classifyMs", "recognizeMs", "inferenceMs",
+                                   "rotatedPages", "pagesProcessed", "fastPages"), 0)
+            with patch("worker.emit") as emit:
+                recognize_images(lambda: engine, iterator, boxes, "test", times, fast, full,
+                                 {} if probe else {"事项": ["项目名称"]}, ["项目名称"] if probe else [])
+            self.assertEqual(emit.call_count, 1 if probe else 2)
+            for call, expected in zip(emit.call_args_list, [270, 90]):
+                data = call.kwargs
+                texts = "".join(line["text"] for line in data["lines"])
+                self.assertIn("设备维修", texts, (expected, data["rotation"]))
+                if not probe and not full:
+                    self.assertNotIn("归档编号", texts)
+                    self.assertNotIn("仓储中心", texts)
+                self.assertEqual(data["rotation"], expected)
+                for line in data["lines"]:
+                    width, height = line["page_size"]
+                    self.assertLess(width, height)
+                    if "设备维修" in line["text"]:
+                        self.assertTrue(.066 <= sum(y for _, y in line["box"])/4/height <= .136)
+            self.assertEqual(times["rotatedPages"], emit.call_count)
+            return times.get("orientationRetries", 0)
+        read(True)
+        for _, preview in images(buf.getvalue(), "all", 100, set(), get_engine=lambda: engine):
+            with preview:
+                self.assertLess(preview.width, preview.height)
+        # A misleading *confident* initial guess must not survive the second check.
+        with patch("worker.scan_angle", return_value=(0, True, True)):
+            self.assertEqual(read(True, full=True), 2)
+            self.assertEqual(read(True), 2)
+            self.assertEqual(read(False), 2)
+            self.assertEqual(read(False, probe=True), 1)
 
     def test_mixed_scan_orientations_before_region_crop_and_preview(self):
         from worker import recognize_page
