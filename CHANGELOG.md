@@ -5,10 +5,12 @@
 ### Improvements
 
 - On Windows, dropping files into the workspace reuses the file list received when the drag entered the window. This avoids a freeze when the source app stalls on a second request.
+- Selecting a filtered folder keeps matching siblings visible and shows all its subfolders. Press Enter to open a unique match or Esc to clear the folder filter without losing your place.
 
 ### 修复与改进
 
 - 修复在 Windows 上从其他应用拖入文件时，松手后可能卡住的问题。工作区复用本次拖入的文件清单，取消拖动后立即清除。
+- 选中筛选出的目录后，同级保留匹配结果，下一级显示全部子目录。只有一个匹配项时可按 Enter 进入，按 Esc 清除目录筛选，保留当前位置和文件筛选条件。
 
 ## v0.7.1 - 2026-12-21
 

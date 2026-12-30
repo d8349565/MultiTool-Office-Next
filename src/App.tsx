@@ -87,8 +87,12 @@ export default function App(){
   const [files,setFiles]=useState<Results>({items:[],total:0}),[fileBusy,setFileBusy]=useState(false),[fileError,setFileError]=useState('');
   const [selectedPaths,setSelectedPaths]=useState<ReadonlySet<string>>(()=>new Set());
   const [settingsTab,setSettingsTab]=useState<ModuleId|null>(null),[assistant,setAssistant]=useState(false),[quick,setQuick]=useState(false),[notice,setNotice]=useState(''),[proposal,setProposal]=useState<Proposal|null>(null),[proposalError,setProposalError]=useState(''),[proposalBusy,setProposalBusy]=useState(false),[systemDark,setSystemDark]=useState(matchMedia('(prefers-color-scheme: dark)').matches);
-  const [directoryFilter,setDirectoryFilter]=useState('');
-  useEffect(()=>setDirectoryFilter(''),[root]);
+  // While typing, match all visible columns. After choosing a result, only
+  // its sibling list stays filtered, even when the last column is reused.
+  const [directoryFilter,setDirectoryFilter]=useState<{text:string;level?:number}>({text:''});
+  const changeDirectoryFilter=(text:string)=>setDirectoryFilter({text});
+  const filterAt=(level:number)=>directoryFilter.level===undefined||directoryFilter.level===level?directoryFilter.text:'';
+  useEffect(()=>setDirectoryFilter({text:''}),[root]);
   const [locationRevision,setLocationRevision]=useState(0);
   const recent=useQuickHistory(),locating=useRef<Entry|null>(null),scrollToLocated=useRef(false);
   const [about,setAbout]=useState(false);
@@ -104,7 +108,7 @@ export default function App(){
   const browseDirectory=trail.at(-1)||root,deepParent=trail.length>=3?browseDirectory:'';
   const current=deepSelected&&samePath(deepSelected.parent,deepParent)?deepSelected.entry.path:browseDirectory;
   const d1=useDirs(root,status.generation),d2=useDirs(trail[0]||'',status.generation),d3=useDirs(trail[1]||'',status.generation),d4=useDirs(deepParent,status.generation);
-  const showDeep=!!deepParent&&(d4.busy?deepExpanded:!!d4.error||d4.items.length>0);
+  const showDeep=!!deepParent&&(trail.length>3||(d4.busy?deepExpanded:!!d4.error||d4.items.length>0));
   useEffect(()=>{if(!d4.busy)setDeepExpanded(!!deepParent&&(!!d4.error||d4.items.length>0));},[deepParent,d4.busy,d4.error,d4.items.length]);
   useEffect(()=>{
     if(deepSelected&&samePath(deepSelected.parent,deepParent)&&!d4.busy&&!d4.error&&!d4.items.some(e=>samePath(e.path,deepSelected.entry.path))){setDeepSelected(null);setNotice('所选目录已移动或删除，已返回当前目录。');}
@@ -122,8 +126,21 @@ export default function App(){
   const virtual=useVirtualizer({count:resultsReady?files.items.length:0,getScrollElement:()=>fileList.current,getItemKey:index=>files.items[index]?.path||index,estimateSize:()=>40,overscan:8});
   const scrollMemory=useRef(new Map<string,number>()),fileScope=q?`search:${q}:${offset}`:`browse:${current}:${offset}`,fileInteraction=useRef(false);
   const preview=useFilePreview(page==='files'&&!settingsTab&&!about&&!quick&&!assistant&&!renameEntry&&!renameHistory&&!multipleSelected,`${fileScope}|${settings?.roots.join('|')}|${f}|${recursive}|${extension}|${after}`,files.items);
-  const dropEnabled=page==='files'&&!!settings&&!settingsTab&&!about&&!quick&&!assistant&&!renameEntry&&!renameHistory&&!proposal;
-  const {dragProps,dropHint}=useFileDrag(setNotice,preview.close,dropEnabled,current,!!(query||q),setStatus);
+  const workspaceActive=page==='files'&&!!settings&&!settingsTab&&!about&&!quick&&!assistant&&!renameEntry&&!renameHistory&&!proposal;
+  const canClearDirectoryFilter=workspaceActive&&!preview.target&&!!directoryFilter.text;
+  useEffect(()=>{
+    if(!canClearDirectoryFilter)return;
+    const clear=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||event.keyCode===229||event.repeat||event.ctrlKey||event.altKey||event.metaKey||event.shiftKey)return;
+      if(document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]'))return;
+      if(event.target instanceof Element&&event.target.closest('input:not(#directory-filter-input),textarea,select,[contenteditable="true"]'))return;
+      event.preventDefault();
+      setDirectoryFilter({text:''});
+    };
+    window.addEventListener('keydown',clear);
+    return()=>window.removeEventListener('keydown',clear);
+  },[canClearDirectoryFilter]);
+  const {dragProps,dropHint}=useFileDrag(setNotice,preview.close,workspaceActive,current,!!(query||q),setStatus);
   const lastQueryKey=useRef('');
   useLayoutEffect(()=>{fileInteraction.current=false;},[fileScope,fileBusy]);
   useLayoutEffect(()=>{if(fileBusy||scrollToLocated.current)return;const value=scrollMemory.current.get(fileScope)||0;if(fileList.current)fileList.current.scrollTop=value;const frame=requestAnimationFrame(()=>{if(fileList.current)fileList.current.scrollTop=value;});return()=>cancelAnimationFrame(frame);},[fileBusy,fileScope,files.items]);
@@ -258,17 +275,43 @@ export default function App(){
       return next;
     });
   }
-  function browseTo(next:string[]){locating.current=null;setDeepSelected(null);setTrail(next);setQuery('');setOffset(0);setSelectedPaths(new Set());}
-  function choose(level:number,e:Entry){browseTo(selectLevel(trail,level,e.path));}
+  function browseTo(next:string[],chosen?:Entry){
+    const {level,text}=directoryFilter;
+    if(text&&level===undefined){
+      if(chosen&&text.trim()&&chosen.name.toLocaleLowerCase().includes(text.trim().toLocaleLowerCase())){
+        setDirectoryFilter({text,level:next.length-1});
+      }else changeDirectoryFilter('');
+    }else if(level!==undefined&&level>0&&(!next[level-1]||next[level-1]!==trail[level-1])){
+      changeDirectoryFilter('');
+    }
+    locating.current=null;setDeepSelected(null);setTrail(next);setQuery('');setOffset(0);setSelectedPaths(new Set());
+  }
+  function choose(level:number,e:Entry){browseTo(selectLevel(trail,level,e.path),e);}
   function selectDeep(e:Entry){if(!samePath(e.parent,deepParent))return;locating.current=null;setDeepSelected({parent:deepParent,entry:e});setQuery('');setOffset(0);setSelectedPaths(new Set());}
-  function enterDeep(e:Entry){if(samePath(e.parent,deepParent))browseTo([...trail,e.path]);}
+  function enterDeep(e:Entry){if(samePath(e.parent,deepParent))choose(trail.length,e);}
+  function enterOnlyMatch(){
+    const text=directoryFilter.text.trim().toLocaleLowerCase();
+    if(!text)return false;
+    let match:{level:number;entry:Entry}|undefined;
+    for(const [level,panel] of [[0,d1],[1,d2],[2,d3],[trail.length,d4]] as const){
+      if(!panel.path||!filterAt(level)||panel.busy||panel.error)continue;
+      for(const entry of panel.items){
+        if(!entry.name.toLocaleLowerCase().includes(text))continue;
+        if(match)return false;
+        match={level,entry};
+      }
+    }
+    if(!match)return false;
+    choose(match.level,match.entry);
+    return true;
+  }
   async function locatePath(path:string,isDir:boolean){
     if(!settingsRef.current?.roots.some(r=>isWithin(path,r)))throw new Error('目标已超出当前工作目录范围，请重新选择。');
     const result=await api<{entry:Entry;offset:number}>('locate_entry',{path,isDir});
     const found=settingsRef.current?.roots.filter(r=>isWithin(result.entry.path,r)).sort((a,b)=>b.length-a.length)[0];if(!found)throw new Error('目标位置或工作目录授权已变化，请重新选择。');
     locating.current=isDir?null:result.entry;setRoot(found);setDeepSelected(null);setTrail(locateTrail(found,isDir?result.entry.path:result.entry.parent));setSelectedPaths(new Set());setOffset(result.offset);
     if(!isDir)setLocationRevision(v=>v+1);
-    setDirectoryFilter('');setQuery('');setFilter('');setExtension('');setAfter('');setRecursive(false);
+    changeDirectoryFilter('');setQuery('');setFilter('');setExtension('');setAfter('');setRecursive(false);
     setPage('files');
   }
   function locate(e:Entry){void run(()=>locatePath(e.path,e.isDir));}
@@ -292,7 +335,7 @@ export default function App(){
     setNotice(record.warning||(record.status==='undone'?'已撤销改名':'已完成改名，可在改名记录中撤销'));
     void locatePath(to,record.isDir).catch(error=>setNotice(`文件操作已完成，定位失败：${String(error)}`));
   }
-  const directoryProps={dragProps,onOpen:(e:Entry)=>openEntry(e),onCopy:copyValue,onRename:beginRename,filterText:directoryFilter};
+  const directoryProps={dragProps,onOpen:(e:Entry)=>openEntry(e),onCopy:copyValue,onRename:beginRename};
   const viewContext={page,root,currentDirectory:current,selectedDirectories:trail,query,filter,recursive,selectedFile:selectedFile?{name:selectedFile.name,path:selectedFile.path}:null};
   const indexLabel=status.scanning?`正在索引 ${status.scanned.toLocaleString()} 个文件`:`${status.count.toLocaleString()} 个文件已就绪`;
   const scopeLabel=q?`“${q}” · 所有工作目录`:basename(current);
@@ -326,7 +369,7 @@ export default function App(){
               <input aria-label="全局搜索" aria-keyshortcuts={ariaShortcut(shortcuts.search)} ref={searchInput} value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索所有工作目录中的文件…"/>
               {query?<IconButton label="清除搜索" onClick={()=>{setQuery('');searchInput.current?.focus();}}><X/></IconButton>:shortcuts.search&&<kbd>{shortcutText(shortcuts.search)}</kbd>}
             </div>
-            <DirectoryFilter value={directoryFilter} disabled={!root} onChange={setDirectoryFilter}/>
+            <DirectoryFilter value={directoryFilter.text} level={directoryFilter.level} disabled={!root} onChange={changeDirectoryFilter} onEnter={enterOnlyMatch}/>
             <Button className="file-filter-trigger" size="small" aria-expanded={filters} aria-controls={filters?'workspace-file-filters':undefined}
               data-active={!!(filter||extension||after)} icon={<FunnelSimple weight={filters||filter||extension||after?'fill':'regular'} aria-hidden="true"/>}
               onClick={()=>setFilters(v=>!v)}>文件筛选</Button>
@@ -360,12 +403,12 @@ export default function App(){
           </div>
           {!root?<div className="onboarding"><div className="onboarding-icon"><FolderSimple size={46} weight="thin"/></div><h2>给工作资料一个入口。</h2><p>添加常用目录，保留三级路径同时可见。<br/>所有文件信息都保存在本机。</p><Button appearance="primary" size="large" icon={<Plus/>} onClick={()=>void run(addRoot)}>添加工作目录</Button><button className="text-button" onClick={()=>openSettings('transfer')}>导入配置文件 <ArrowUpRight/></button></div>:<div className={`workspace-grid ${showDeep?'has-deep':'without-deep'}`} ref={workspace} style={{'--left':`${showDeep?storedPercent('--left',75):100}%`,'--top':`${Math.max(30,Math.min(65,storedPercent('--top',36)))}%`} as CSSProperties}>
             <div className="upper-left" ref={columns} style={{'--col-one':`${storedPercent('--col-one',33)}%`,'--col-two':`${storedPercent('--col-two',66)}%`} as CSSProperties}>
-              <DirectoryPanel title="第一级目录" parent={root} selected={trail[0]} {...d1} {...directoryProps} onSelect={e=>choose(0,e)}/>
-              <DirectoryPanel title="第二级目录" parent={trail[0]||''} selected={trail[1]} {...d2} {...directoryProps} onSelect={e=>choose(1,e)}/>
-              <DirectoryPanel title="第三级目录" parent={trail[1]||''} selected={trail[2]} {...d3} {...directoryProps} onSelect={e=>choose(2,e)}/>
+              <DirectoryPanel title="第一级目录" parent={root} selected={trail[0]} {...d1} {...directoryProps} filterText={filterAt(0)} onSelect={e=>choose(0,e)}/>
+              <DirectoryPanel title="第二级目录" parent={trail[0]||''} selected={trail[1]} {...d2} {...directoryProps} filterText={filterAt(1)} onSelect={e=>choose(1,e)}/>
+              <DirectoryPanel title="第三级目录" parent={trail[1]||''} selected={trail[2]} {...d3} {...directoryProps} filterText={filterAt(2)} onSelect={e=>choose(2,e)}/>
               <Splitter axis="x" container={columns} variable="--col-one" min={0} max={100} minPixels={[160,160]} nextVariable="--col-two"/><Splitter axis="x" container={columns} variable="--col-two" min={0} max={100} minPixels={[160,160]} previousVariable="--col-one"/>
             </div>
-            {showDeep&&<DirectoryPanel title={trail.length>3?`第${trail.length+1}级目录`:'第四级目录'} parent={deepParent} selected={deepSelected&&samePath(deepSelected.parent,deepParent)?deepSelected.entry.path:undefined} {...d4} {...directoryProps} className="upper-right" onSelect={selectDeep} onEnter={enterDeep} onBack={trail.length>3?()=>browseTo(trail.slice(0,-1)):undefined}/>}
+            {showDeep&&<DirectoryPanel title={trail.length>3?`第${trail.length+1}级目录`:'第四级目录'} parent={deepParent} selected={deepSelected&&samePath(deepSelected.parent,deepParent)?deepSelected.entry.path:undefined} {...d4} {...directoryProps} filterText={filterAt(trail.length)} className="upper-right" onSelect={filterAt(trail.length).trim()?enterDeep:selectDeep} onEnter={enterDeep} onBack={trail.length>3?()=>browseTo(trail.slice(0,-1)):undefined}/>}
             <section className="file-panel panel" aria-labelledby="workspace-file-heading" onContextMenu={event=>event.preventDefault()}>
               <div className="panel-head">
                 <div className="panel-title">

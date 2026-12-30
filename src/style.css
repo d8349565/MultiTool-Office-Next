@@ -557,6 +557,11 @@ dialog.todo-drawer-overlay::backdrop{background:#12161266}
 .directory-filter-clear{display:flex;align-items:center;justify-content:center;flex:0 0 26px}
 .directory-filter-clear .fui-Button{min-width:26px;width:26px;height:26px;padding:0}
 .directory-filter.is-active .filter-field{border-color:var(--focus);background:var(--selection)}
+.directory-filter .filter-field>kbd{font-size:10px;padding:1px 3px}
+@media (max-width:1080px){
+  .directory-filter.is-active .filter-field{gap:4px}
+  .directory-filter.is-active .filter-field>svg{display:none}
+}
 .directory-filter:focus-within .filter-field{box-shadow:0 0 0 2px var(--focus);border-color:transparent}
 .directory-kept-selection{flex-shrink:0;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:10px;color:var(--muted)}
 .directory-filter-empty{margin:8px 10px;font-size:12px;line-height:1.6;color:var(--muted)}
