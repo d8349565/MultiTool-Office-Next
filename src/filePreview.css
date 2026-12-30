@@ -67,8 +67,9 @@
 .sheet-cell-value code{color:#0b57d0}
 .sheet-cell-eval{color:#555}
 .sheet-cell-empty{color:#999;font-style:normal}
-.sheet-cell-copy{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:1px solid #d4d4d4;border-radius:4px;background:#fff;color:#444;cursor:pointer;flex-shrink:0}
-.sheet-cell-copy:hover{border-color:#217346;color:#217346}
+.sheet-cell-copy{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:0 7px;height:23px;font-size:11px;border:1px solid #d4d4d4;border-radius:4px;background:#fff;color:#216743;cursor:pointer;flex-shrink:0}
+.sheet-cell-copy:hover:not(:disabled){border-color:#217346;background:#edf7f1}
+.sheet-cell-copy:disabled{color:#858585;cursor:default}
 .sheet-scroll{flex:1;min-height:0;overflow:auto;background:#ffffff;color:#1f1f1f;outline:none}
 
 .file-preview-table{border-collapse:separate;border-spacing:0;min-width:100%;font-size:11px;table-layout:auto;background:#ffffff;color:#1f1f1f}
@@ -84,7 +85,16 @@
 .sheet-grid tr>th:first-child{position:sticky;left:0;z-index:3;width:40px;min-width:40px;max-width:40px;background:#f3f3f3;color:#616161;font-weight:400;text-align:center;vertical-align:middle;padding:2px;font-size:10px;border-right:1px solid #c6c6c6;user-select:none}
 .sheet-grid thead th:first-child{z-index:5}
 .sheet-grid th.sheet-hdr-active{background:#d9ede1;color:#185c37;font-weight:700}
-.sheet-grid td.sheet-cell-selected{outline:2px solid #217346;outline-offset:-2px;position:relative;z-index:1}
+.sheet-grid{user-select:none;-webkit-user-select:none;cursor:cell}
+.sheet-grid th{cursor:pointer}
+.sheet-grid td.sheet-cell-selected{position:relative;z-index:1}
+.sheet-grid td.sheet-cell-overflow{overflow:visible}
+.sheet-cell-overflow>span{display:block;position:relative;z-index:1;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.sheet-cell-selected::after{content:"";position:absolute;inset:0;pointer-events:none;background:#2173461c;border:0 solid #217346}
+.sheet-cell-selected.range-top::after{border-top-width:2px}
+.sheet-cell-selected.range-bottom::after{border-bottom-width:2px}
+.sheet-cell-selected.range-left::after{border-left-width:2px}
+.sheet-cell-selected.range-right::after{border-right-width:2px}
 .sheet-grid td.sheet-freeze-bottom{box-shadow:inset 0 -2px 0 #9ca3af}
 .sheet-grid td.sheet-freeze-right{box-shadow:inset -2px 0 0 #9ca3af}
 

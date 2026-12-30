@@ -4,6 +4,14 @@
 
 ## v0.8.0 - 2026-12-30
 
+### Windows build 2026.1230.1739 / Windows 构建更新
+
+- Tap Alt once or turn on hover preview to browse files without holding a key. Press Alt again or Esc to exit.
+- Select Excel cells, rows or columns and copy visible values to Excel or WPS. Paste text temporarily in the grid and undo with Ctrl+Z. Closing the preview discards temporary changes and leaves the file intact.
+- 按一下 Alt 或勾选“悬停预览”，移动鼠标就能连续预览文件。再按 Alt 或 Esc 退出。
+- Excel 预览支持框选单元格、整行或整列，复制到 Excel 或 WPS 时保留行列。可在预览内临时粘贴文本，按 Ctrl+Z 撤销。关闭预览后清除临时内容，原文件保持不变。
+- Older WebView2 versions may add an apostrophe to keep identifiers and formula-like text as text. 旧版 WebView2 仅支持纯文本复制时，编号和类似公式的文本前可能会加单引号。
+
 ### Improvements
 
 - Zoom, rotate and jump to pages in document previews. Select text on supported PDF and Office pages. Word text previews retain hyperlink text when page rendering is unavailable.
@@ -27,7 +35,7 @@
 - **OCR rename no longer keeps an extra copy of a rotated PDF.** Undo restores the filename and page orientation, but the bytes may differ. Keep a separate original if needed. Recognition alone leaves files unchanged. Keep existing backups for undoing older batches.
 - **OCR 改名保存 PDF 转正方向时不再另存原件。** 撤销可恢复文件名和页面方向，文件字节可能与原件不同。需要完整保留原件时，请先自行备份。「仅识别」不修改文件。旧批次撤销仍需保留原有备份。
 - Office page layout requires a compatible local installation of Office, WPS or LibreOffice. Office 原样版式需要本机安装兼容的 Office、WPS 或 LibreOffice。
-- Windows x64 · Microsoft Edge WebView2 · Application build / 应用构建版本 `2026.1230.1114`。
+- Windows x64 · Microsoft Edge WebView2 · Original build / 初始构建 `2026.1230.1114` · Updated build / 更新构建 `2026.1230.1739`。
 
 ## v0.7.1 - 2026-12-21
 

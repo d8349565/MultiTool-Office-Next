@@ -134,7 +134,7 @@ export default function App(){
   const scrollMemory=useRef(new Map<string,number>()),fileScope=q?`search:${q}:${offset}`:`browse:${current}:${offset}`,fileInteraction=useRef(false);
   const preview=useFilePreview(page==='files'&&!settingsTab&&!about&&!quick&&!assistant&&!renameEntry&&!renameHistory&&!multipleSelected,`${fileScope}|${settings?.roots.join('|')}|${f}|${recursive}|${extension}|${after}`,files.items);
   const workspaceActive=page==='files'&&!!settings&&!settingsTab&&!about&&!quick&&!assistant&&!renameEntry&&!renameHistory&&!proposal;
-  const canClearDirectoryFilter=workspaceActive&&!preview.target&&!!directoryFilter.text;
+  const canClearDirectoryFilter=workspaceActive&&!preview.target&&!preview.continuous&&!!directoryFilter.text;
   useEffect(()=>{
     if(!canClearDirectoryFilter)return;
     const clear=(event:KeyboardEvent)=>{
@@ -442,6 +442,9 @@ export default function App(){
                   <span className="file-scope" title={q?scopeLabel:current}>{scopeLabel}</span>
                 </div>
                 <div className="file-panel-controls">
+                  <span data-preview-toggle title={multipleSelected?'取消多选后可开启预览':'按一次 Alt 开启，移动鼠标切换文件，再按 Alt 或 Esc 退出'}>
+                    <Checkbox size="medium" checked={preview.continuous} disabled={multipleSelected} onChange={preview.toggle} label="悬停预览"/>
+                  </span>
                   <Checkbox size="medium" checked={!!q||recursive} title={q?'搜索始终包含所有工作目录的子文件夹':undefined} disabled={!!q} onChange={(_,d)=>setRecursive(!!d.checked)} label="包含子文件夹"/>
                 </div>
               </div>
@@ -480,7 +483,8 @@ export default function App(){
               <div className="file-actions">
                 <span className="file-action-label" title={selectedFile?.name} aria-live="polite">
                   {multipleSelected?<><strong>已选 {selectedFiles.length} 个文件</strong>{ocrPaths.length<selectedFiles.length&&` · ${ocrPaths.length} 个可送入 OCR`}</>
-                    :selectedFile?.name??'Ctrl＋单击多选 · Alt 悬停预览 · 双击打开 · 右键打开所在文件夹'}
+                    :preview.continuous?'悬停切换预览 · 按 Alt 或 Esc 退出'
+                    :selectedFile?.name??'Ctrl＋单击多选 · 按一下 Alt 开启悬停预览 · 双击打开 · 右键打开所在文件夹'}
                 </span>
                 {selectedFiles.length>0&&<div className="file-action-buttons" role="group" aria-label="所选文件操作">
                   {selectedFile&&<>
@@ -522,7 +526,7 @@ export default function App(){
       {proposal&&<Modal title={hasPricingChange(proposal)?'确认计价调整':'确认配置变更'} onClose={()=>{if(!proposalBusy)setProposal(null);}} wide><p className="proposal-confirm-hint">{hasPricingChange(proposal)?'检查下方调整建议。确认后用于下一次任务，历史费用保留原单价。':'检查下方调整建议，确认后应用。'}</p><Suspense fallback={<Skeleton/>}><ProposalDiff proposal={proposal}/></Suspense>{proposalError&&<p className="inline-error" role="alert">{proposalError}</p>}<div className="dialog-actions"><span>需要你的确认才会生效</span><Button disabled={proposalBusy} onClick={()=>{setProposalBusy(true);void api('decide_proposal',{id:proposal.id,approve:false}).then(()=>setProposal(null)).catch(e=>setProposalError(String(e))).finally(()=>setProposalBusy(false));}}>不应用</Button><Button disabled={proposalBusy} appearance="primary" onClick={()=>{setProposalBusy(true);void api<Settings>('decide_proposal',{id:proposal.id,approve:true}).then(s=>{saved(s);setProposal(null);setNotice('配置已更新');}).catch(e=>setProposalError(String(e))).finally(()=>setProposalBusy(false));}}>{proposalBusy?'正在处理…':'确认并应用'}</Button></div></Modal>}
        {quick&&<Suspense fallback={null}><QuickPanel roots={settings.roots} launchers={settings.launchers} history={recent.items} historyError={recent.error} onRemove={recent.remove} onClear={recent.clear} onLocate={locatePath} onLaunch={launchTool} onClose={()=>setQuick(false)}/></Suspense>}
     </>}
-    {preview.target&&<Suspense fallback={null}><FilePreview key={preview.target.entry.path} target={preview.target} request={preview.request} generation={status.generation} onClose={preview.close} onPin={preview.pinPanel} onEnter={preview.enterPanel} onLeave={preview.leavePanel} onOpen={openEntry}/></Suspense>}
+    {preview.target&&<Suspense fallback={null}><FilePreview key={preview.target.entry.path} target={preview.target} request={preview.request} generation={status.generation} onClose={preview.close} onPin={preview.pinPanel} onOpen={openEntry}/></Suspense>}
     {dropHint?<div className="toast" role="status" style={{pointerEvents:'none'}}>{dropHint}</div>:notice&&<div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={()=>setNotice('')}><X/></IconButton></div>}
     <NetworkConsent/>
   </IconContext.Provider></FluentProvider>;

@@ -40,8 +40,9 @@ import {
   type RichDocBlock,
   type TextSpan,
 } from './filePreviewModel';
-import { columnName, safeColor } from './sheetLayout';
+import { columnName, safeColor, type SheetGrid } from './sheetLayout';
 import { SheetPreview } from './SheetPreview';
+import type { SheetPaste } from './sheetSelection';
 import { IconButton } from './components';
 import type { PreviewTarget } from './useFilePreview';
 import type { Entry } from './types';
@@ -57,8 +58,6 @@ interface Props {
   generation: number;
   onClose: () => void;
   onPin: () => void;
-  onEnter: () => void;
-  onLeave: () => void;
   onOpen: (entry: Entry) => void;
 }
 
@@ -72,6 +71,7 @@ let cacheBytes = 0;
 const MAX_CACHE_ITEMS = 48;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const layoutKey = 'office-file-preview-layout';
+const noPastes: SheetPaste[] = [];
 
 function estimateSize(data: FilePreviewData): number {
   if (data.image) return data.image.length + (data.textSpans?.length ?? 0) * 64 + 1024;
@@ -250,8 +250,6 @@ export function FilePreview({
   generation,
   onClose,
   onPin,
-  onEnter,
-  onLeave,
   onOpen,
 }: Props) {
   const { entry, pinned } = target;
@@ -404,7 +402,15 @@ export function FilePreview({
 
   // Request 260 DPI crystal-clear re-render when user zooms in or maximizes a document.
   const targetDpi = (isDocLike || mode === 'layout') && (maximized || (fitMode === 'custom' && zoom > 1.35)) ? 260 : 180;
-  const fileKey = `${entry.path}|${entry.modified}|${entry.size}|${generation}`;
+  const revision = `${entry.path}|${entry.modified}|${entry.size}`;
+  const fileKey = `${revision}|${generation}`;
+  // Local to this preview. Never put pasted values in the file preview cache.
+  const [draft, setDraft] = useState<{ revision: string; sheets: Record<number, SheetPaste[]> }>();
+  const sheets = draft?.revision === revision ? draft.sheets : {};
+  const hasPastes = Object.values(sheets).some(history => history.length > 0);
+  const updatePastes = useCallback((history: SheetPaste[]) => {
+    setDraft(prev => ({ revision, sheets: { ...(prev?.revision === revision ? prev.sheets : {}), [sheet]: history } }));
+  }, [revision, sheet]);
   const baseKey = `${fileKey}|${page}|${sheet}|${mode}`;
   const key = `${baseKey}|${targetDpi}`;
 
@@ -414,6 +420,12 @@ export function FilePreview({
   const navigation = loaded?.fileKey === fileKey ? loaded.data : undefined;
   const pageCount = navigation?.pageCount ?? data?.pageCount ?? 0;
   const columns = Math.max(0, ...(data?.rows || []).map(row => row.length));
+  const sheetGrid = useMemo<SheetGrid | undefined>(() => {
+    if (data?.grid || !isSpreadsheet || !columns) return data?.grid;
+    // Old XLS workbooks can have values but no readable style table.
+    return { cols: Array(columns).fill(112), styles: [], cells: [], merges: [], rowHeights: [],
+      rowHeight: 24, gridlines: true, baseSize: 11 };
+  }, [data?.grid, isSpreadsheet, columns]);
 
   useEffect(() => {
     setPageInput(String(page));
@@ -552,14 +564,14 @@ export function FilePreview({
     (event: WheelEvent<HTMLDivElement>) => {
       if (!event.ctrlKey) return;
       event.preventDefault();
-      if (data?.kind === 'table' && data.grid) {
+      if (data?.kind === 'table' && sheetGrid) {
         onPin();
         setSheetZoom(z => Math.round(Math.max(0.5, Math.min(1.8, (z ?? defaultSheetScale) + (event.deltaY < 0 ? 0.1 : -0.1))) * 100) / 100);
       } else if (data?.kind === 'image') {
         stepZoom(event.deltaY < 0 ? 0.15 : -0.15);
       }
     },
-    [data?.kind, data?.grid, onPin, stepZoom, defaultSheetScale],
+    [data?.kind, sheetGrid, onPin, stepZoom, defaultSheetScale],
   );
 
   const commitPageJump = () => {
@@ -651,8 +663,6 @@ export function FilePreview({
       tabIndex={-1}
       ref={panel}
       style={position}
-      onPointerEnter={onEnter}
-      onPointerLeave={onLeave}
       onKeyDown={handlePanelKeyDown}
     >
       <header className="file-preview-head">
@@ -685,7 +695,7 @@ export function FilePreview({
           }}
         >
           <span className="file-preview-meta-row">
-            <span>{pinned ? '固定预览' : '文件预览'}</span>
+            <span>{pinned ? '固定预览' : '悬停预览'}</span>
             {metaBadge && <em className="file-preview-badge">{metaBadge}</em>}
           </span>
           <strong title={entry.path}>{entry.name}</strong>
@@ -822,7 +832,7 @@ export function FilePreview({
               </div>
             )}
 
-            {data?.kind === 'table' && data.grid && (
+            {data?.kind === 'table' && sheetGrid && (
               <div className="file-preview-zoom" role="group" aria-label="表格缩放">
                 <IconButton
                   label="缩小表格"
@@ -982,8 +992,9 @@ export function FilePreview({
           </div>
         ) : data.kind === 'table' ? (
           data.rows?.length ? (
-            data.grid ? (
-              <SheetPreview rows={data.rows} grid={data.grid} scale={effectiveSheetScale} />
+            sheetGrid ? (
+              <SheetPreview rows={data.rows} grid={sheetGrid} scale={effectiveSheetScale} onPin={onPin}
+                pastes={sheets[sheet] ?? noPastes} onPastes={updatePastes} />
             ) : (
               <div className="sheet-surface">
                 <div className="sheet-scroll" tabIndex={0} role="region" aria-label="表格数据预览">
@@ -1050,7 +1061,7 @@ export function FilePreview({
               }}
               title={name}
             >
-              {name}
+                {name}{!!sheets[index]?.length && ' · 临时'}
             </button>
           ))}
         </div>
@@ -1059,8 +1070,8 @@ export function FilePreview({
       <footer className="file-preview-footer">
         <span>
           {data?.truncated ? '内容已截取 · ' : ''}
-          {layoutNotice || data?.notice || '仅在本机预览'}
-          {!pinned && ' · 点击图钉固定'}
+          {hasPastes ? (mode === 'layout' ? '版式显示原文件，临时粘贴仅在表格中可见。' : '临时粘贴未写入原文件，关闭预览后清除。') : layoutNotice || data?.notice || '仅在本机预览'}
+          {!pinned && ' · 图钉固定，Alt 或 Esc 退出'}
         </span>
         <Button
           appearance="subtle"

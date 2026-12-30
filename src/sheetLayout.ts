@@ -27,6 +27,7 @@ export interface SheetCell {
   text: string;
   colSpan: number;
   rowSpan: number;
+  spillWidth?: number;
   css: Record<string, string | number>;
   runs?: SheetRichRun[];
 }
@@ -65,7 +66,7 @@ export function columnName(index: number) {
   return name;
 }
 
-export function sheetLayout(text: string[][], grid: SheetGrid, scale = SHEET_SCALE): SheetLayout {
+export function sheetLayout(text: string[][], grid: SheetGrid, scale = SHEET_SCALE, interactive = false): SheetLayout {
   const safeScale = Number.isFinite(scale) ? Math.max(0.4, Math.min(2.5, scale)) : SHEET_SCALE;
   const scaled = (value: number) => Math.round(value * safeScale * 10) / 10;
   const rowCount = text.length, colCount = grid.cols.length;
@@ -93,7 +94,8 @@ export function sheetLayout(text: string[][], grid: SheetGrid, scale = SHEET_SCA
       const own = style(row, col), value = text[row]?.[col] ?? '';
       let [rowSpan, colSpan] = origins.get(key(row, col)) ?? [1, 1];
 
-      // Excel 里不换行的左对齐文字会盖住右侧的空单元格；这里把这些空格并入当前单元格。
+      // 交互预览只延伸文字，保留右侧空白格的点击和键盘位置。
+      let spillWidth: number | undefined;
       const spills = widths[col] > 0 && !origins.has(key(row, col)) && value && !own.w && (own.h === undefined || own.h === 'left') && !NUMERIC_TEXT.test(value);
       if (spills) {
         const needed = textWidth(value, px(own.sz ?? grid.baseSize), !!own.b);
@@ -101,9 +103,13 @@ export function sheetLayout(text: string[][], grid: SheetGrid, scale = SHEET_SCA
         while (available < needed && col + colSpan < colCount) {
           const next = col + colSpan, neighbour = style(row, next);
           if (covered.has(key(row, next)) || origins.has(key(row, next)) || text[row]?.[next] || (neighbour.bg ?? own.bg) !== own.bg) break;
-          covered.add(key(row, next));
+          if (!interactive) covered.add(key(row, next));
           available += widths[next];
           colSpan++;
+        }
+        if (interactive && colSpan > 1) {
+          spillWidth = Math.max(0, scaled(available) - 10);
+          colSpan = 1;
         }
       }
 
@@ -144,7 +150,7 @@ export function sheetLayout(text: string[][], grid: SheetGrid, scale = SHEET_SCA
       if (top) css.borderTop = top;
 
       const runs = grid.richCells?.[`${row},${col}`];
-      cells.push({ col, text: value, colSpan, rowSpan, css, ...(runs ? { runs } : {}) });
+      cells.push({ col, text: value, colSpan, rowSpan, css, spillWidth, ...(runs ? { runs } : {}) });
     }
     const hidden = declared < 0;
     rows.push({ hidden, height: scaled(Math.min(800, declared > 0 ? declared : Number(grid.rowHeight) > 0 ? grid.rowHeight : 20)), cells });

@@ -26,7 +26,7 @@ The app is free to use. Optional model and search services may require provider 
 
 1. **Add a working folder:** in the first-run setup or File Workspace (`文件工作区`), choose `添加工作目录` and wait for local indexing. You can skip AI setup.
 2. **Find a file:** press `Ctrl + F` and enter part of its filename.
-3. **Check its contents:** hold `Alt` while hovering over a result to preview it. Double-click to open it in the default application.
+3. **Check its contents** by tapping `Alt` once and moving the pointer over files. Press `Alt` again or `Esc` to exit. Double-click to open a file in the default application.
 
 You can now browse folder levels, search your selected working folders, and preview files from one window.
 
@@ -64,7 +64,7 @@ The index stores filenames, paths, and other metadata. Search does not index doc
 
 ### Local document previews
 
-Hold `Alt` and hover to preview. Press `Ctrl + Enter` on a focused file, click the preview button, or click the pin in the preview to keep it open. `Ctrl + click` is reserved for multi-selection.
+Tap `Alt` or enable hover preview above the file list. Release the key and move the pointer between files to preview them. Press `Alt` again or `Esc` to exit. Press `Ctrl + Enter` on a focused file, click the preview button, or click the pin in the preview to keep it open. `Ctrl + click` is reserved for multi-selection.
 
 The preview starts in the bottom-right corner. Drag its title to move it, or its top-left or bottom-right corner to resize it. Position and size are remembered locally for the current user. Focus the title or a resize handle and use the arrow keys for fine adjustments.
 
@@ -74,7 +74,9 @@ The preview starts in the bottom-right corner. Drag its title to move it, or its
 
 Word and PowerPoint first use an installed local Office, WPS, or LibreOffice engine to render pages, preserving pagination, fonts, images, tables, and slide layouts. The first preview can take a few seconds; turning pages reuses the conversion. Conversion uses disposable copies without changing or uploading the source. Animations and videos appear as static pages. If no suitable engine is available, conversion fails, or a file contains external resources or active content, the preview explains why it falls back to text. Missing fonts and differences between rendering engines can still affect layout.
 
-Excel previews have row, column, and content limits and use cached formula values; `.xls` previews show cell values. Use the original application for editing.
+In the Excel grid, drag to select cells or click a row or column heading. Press `Ctrl+C` to copy visible values and `Ctrl+V` in Excel or WPS to paste them in rows and columns. Selecting a cell pins the preview. You can also paste text into the preview with `Ctrl+V` and undo with `Ctrl+Z`. These temporary changes disappear when the preview closes. The original file and print layout stay unchanged.
+
+Excel previews have row, column, and content limits and use cached formula values. `.xls` previews show cell values. Use the original application to save changes.
 
 ### Offline OCR and batch renaming
 
@@ -163,7 +165,7 @@ Use Settings → Keyboard Shortcuts to change or disable page, search, and quick
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl + F` | Focus file, tool, or task search in the current view |
-| `Alt + hover` | Temporarily preview a file |
+| `Alt` | Toggle hover preview |
 | `Ctrl + left-click` / `Ctrl + Space` | Toggle file selection for batch import with Send to OCR |
 | `Ctrl + Enter` | Keep a file preview open |
 | `Ctrl + K` | Toggle the quick launcher |
