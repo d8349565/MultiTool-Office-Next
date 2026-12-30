@@ -470,12 +470,19 @@ def main(inference_threads=2, reuse_recognition_memory=False, parallel_batch=Fal
                 emit(request_id, "saved")
                 continue
             if request.get("op") == "file_preview":
-                from file_preview import preview_file
+                from file_preview import MAX_COLS, MAX_ROWS, preview_file
                 page = int(request.get("page", 1))
                 sheet = int(request.get("sheet", 0))
+                dpi = int(request.get("dpi", 160))
+                mode = str(request.get("mode", "default"))
+                max_rows = max(1, min(2000, int(request.get("maxRows", MAX_ROWS))))
+                max_cols = max(1, min(100, int(request.get("maxCols", MAX_COLS))))
                 if not 1 <= page <= 10000 or not 0 <= sheet < 32:
                     raise ValueError("预览页码或工作表无效")
-                result = preview_file(Path(request["path"]), page, sheet, images)
+                result = preview_file(
+                    Path(request["path"]), page, sheet, images,
+                    dpi=dpi, mode=mode, max_rows=max_rows, max_cols=max_cols,
+                )
                 emit(request_id, "file_preview", preview=result)
                 continue
             if request.get("op") not in ("recognize", "preview"):
@@ -493,7 +500,7 @@ def main(inference_threads=2, reuse_recognition_memory=False, parallel_batch=Fal
                     try:
                         image.thumbnail((1280, 1280))
                         output = io.BytesIO()
-                        image.save(output, format="PNG")
+                        image.save(output, format="PNG", compress_level=1)
                         emit(request_id, "preview", image="data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii"),
                              page=number, rotation=image.info.get("rotation", 0))
                     finally:
@@ -524,6 +531,10 @@ def main(inference_threads=2, reuse_recognition_memory=False, parallel_batch=Fal
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--office-helper":
+        from office_render import helper_main
+        helper_main(int(sys.argv[2]) if len(sys.argv) >= 3 else None)
+        sys.exit(0)
     options = worker_options(sys.argv[1:])
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")

@@ -20,12 +20,12 @@ export function OcrRenameDialog({batch,undo,busy,error,onClose,onApply,onRecheck
   const retry=batch.items.filter(i=>['failed','blocked','conflict','pending'].includes(i.status)).map(i=>i.fileId);
   return <Modal title={undo?'撤销批次改名':preview?'检查并确认批量改名':'批次改名结果'} wide className="ocr-rename-dialog" onClose={()=>{if(!busy)onClose();}}>
     <p role="status">{preview?`可改名 ${actionable} 项，异常 ${batch.items.length-actionable} 项。异常项将排除，不覆盖已有文件。`:renameMessage(batch,undo)}</p>
-    {corrected.length>0&&<p className="muted">{preview?`其中 ${corrected.length} 份 PDF 将保存转正后的方向，原件移入同目录的「OCR 原件备份」。`:`其中 ${corrected.length} 份 PDF 已转正。撤销时会从「OCR 原件备份」恢复原件和原文件名。`}</p>}
+    {corrected.length>0&&<p className="muted">{preview?`其中 ${corrected.length} 份 PDF 将直接保存转正后的方向，不另存原件。`:`其中 ${corrected.length} 份 PDF 已转正。撤销可恢复原文件名和页面方向。`}</p>}
     {!!errors.length&&<p className="muted">请根据逐项原因处理。文件已修改或原名称已被占用时不会强制操作；撤销失败项仍保留恢复记录。</p>}
     <div className="ocr-rename-list">{batch.items.map((item,i)=><div key={i}>
       <span>{basename(undo?item.target:item.original)} → <strong>{basename(undo?item.original:item.target)}</strong></span>
       <small>{names[item.status]||item.status}{item.error?` · ${item.error}`:''}{item.warning?` · ${item.warning}`:''}</small>
-      {item.pdf&&['pending','done'].includes(item.status)&&<small title={item.pdf.backup}>{item.status==='pending'?'将转正':'已转正'} {Object.keys(item.pdf.turns).length} 页 · 原件备份 {basename(item.pdf.backup)}</small>}
+      {item.pdf&&['pending','done'].includes(item.status)&&<small>{item.status==='pending'?'将转正':'已转正'} {Object.keys(item.pdf.turns).length} 页</small>}
     </div>)}</div>
     {error&&<p className="inline-error" role="alert">{error}</p>}
     <footer className="dialog-actions"><Button type="button" disabled={busy} onClick={onClose}>关闭</Button>{!!errors.length&&<Button type="button" disabled={busy} onClick={onExport}>导出异常项 CSV</Button>}{!preview&&!!retry.length&&<Button type="button" disabled={busy} onClick={()=>onRecheck(retry)}>重新检查未改名项</Button>}{!!actionable&&(undo||preview)&&<Button type="button" appearance="primary" disabled={busy} onClick={onApply}>{undo?(batch.items.some(i=>i.status==='done'&&!!i.error)?'重试未撤销项':'确认撤销'):`${batch.items.length>actionable?'排除异常并执行':'执行改名'} · ${actionable} 项`}</Button>}</footer>

@@ -16,7 +16,7 @@ impl Worker{
         loop{
             if cancel.load(Ordering::Relaxed){return Err(Cancelled);}
             if started.elapsed()>Duration::from_secs(30){return Err(Fatal("预览加载超时，请用原程序打开".into()));}
-            match self.rx.recv_timeout(Duration::from_millis(50)){
+            match self.rx.recv_timeout(Duration::from_millis(10)){
                 Ok(Ok(value))=>{
                     self.pending_preview=None;
                     if value["id"]!=id||value["version"]!=1{return Err(Fatal("预览组件协议不匹配，请重新构建应用".into()));}
@@ -27,19 +27,23 @@ impl Worker{
             }
         }
     }
+    #[cfg(test)]
     pub fn file_preview(&mut self,path:&str,page:u32,sheet:u32,cancel:&AtomicBool,started:Instant)->Result<Value,crate::file_preview::PreviewError>{
+        self.file_preview_ext(path,page,sheet,180,"default",500,48,cancel,started)
+    }
+    pub fn file_preview_ext(&mut self,path:&str,page:u32,sheet:u32,dpi:u32,mode:&str,max_rows:u32,max_cols:u32,cancel:&AtomicBool,started:Instant)->Result<Value,crate::file_preview::PreviewError>{
         use crate::file_preview::PreviewError::{Cancelled,File,Fatal};
         // 串行子进程只保留一份在途读取；取消后先收掉旧响应，不能把旧内容当成新文件。
         if self.pending_preview.is_some(){self.preview_response(cancel,started)?;}
         if cancel.load(Ordering::Relaxed){return Err(Cancelled);}
-        let id=uuid::Uuid::new_v4().to_string();let body=crate::file_preview::request(path,page,sheet,&id);
+        let id=uuid::Uuid::new_v4().to_string();let body=crate::file_preview::request(path,page,sheet,dpi,mode,max_rows,max_cols,&id);
         writeln!(self.input,"{body}").and_then(|_|self.input.flush()).map_err(|_|Fatal("无法加载本地预览组件".into()))?;
         self.pending_preview=Some(id);
         let value=self.preview_response(cancel,started)?;
         if value["kind"]=="error"{return Err(File(value["error"].as_str().unwrap_or("文件预览失败").to_owned()));}
         let preview=value["preview"].clone();
         if !matches!(preview["kind"].as_str(),Some("text"|"table"|"image")){return Err(Fatal("预览结果无效".into()));}
-        if preview["kind"]=="image"&&!preview["image"].as_str().is_some_and(|image|image.starts_with("data:image/png;base64,")){return Err(Fatal("预览图片无效".into()));}
+        if preview["kind"]=="image"&&!preview["image"].as_str().is_some_and(|image|image.starts_with("data:image/")){return Err(Fatal("预览图片无效".into()));}
         Ok(preview)
     }
     pub fn preview(&mut self,path:&str,page:u32)->Result<Value,String>{
@@ -67,9 +71,9 @@ impl Worker{
         let(tx,rx)=mpsc::channel();std::thread::spawn(move||{let mut reader=BufReader::new(output);loop{let mut data=Vec::new();let result=std::io::Read::take(&mut reader,8_000_001).read_until(b'\n',&mut data);match result{Ok(0)=>break,Ok(_)if data.len()>8_000_000=>{let _=tx.send(Err("OCR 单页输出过大".into()));break;},Ok(_)=>{if tx.send(serde_json::from_slice(&data).map_err(|_|"OCR 返回无效消息".into())).is_err(){break;}},Err(e)=>{let _=tx.send(Err(e.to_string()));break;}}}});
         Ok(Self{child,input,rx,pending_preview:None,settings})
     }
-    pub(super) fn save_upright(&mut self, path:&Path, destination:&Path, change:&OcrPdfChange)->Result<(),String>{
+    pub(super) fn save_upright(&mut self, path:&Path, destination:&Path, turns:&std::collections::BTreeMap<u32,u16>)->Result<(),String>{
         let id=uuid::Uuid::new_v4().to_string();
-        let body=json!({"version":1,"op":"save_upright","id":id,"path":path,"destination":destination,"turns":change.turns});
+        let body=json!({"version":1,"op":"save_upright","id":id,"path":path,"destination":destination,"turns":turns});
         writeln!(self.input,"{body}").and_then(|_|self.input.flush()).map_err(|e|format!("PDF 转正请求失败：{e}"))?;
         let reply=self.rx.recv_timeout(Duration::from_secs(120)).map_err(|_|"PDF 转正写入超时或引擎退出")??;
         if reply["id"]!=id||reply["version"]!=1{return Err("PDF 转正响应不匹配".into());}

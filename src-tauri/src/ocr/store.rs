@@ -5,7 +5,7 @@ use std::{collections::{BTreeMap,HashMap,HashSet,VecDeque},io::{Read,Write},path
 use sha2::{Digest,Sha256};
 
 pub struct Data {pub profiles:Vec<OcrProfile>,pub tasks:BTreeMap<String,OcrTask>,pub batches:BTreeMap<String,OcrRenameBatch>,pub grants:HashSet<String>,pub queue:VecDeque<String>,pub running:bool}
-pub struct OcrStore {pub dir:PathBuf,pub exe:PathBuf,pub data:Mutex<Data>,pub cancels:Mutex<HashMap<String,Arc<AtomicBool>>>,pub proposals:super::assistant::Proposals,db:Mutex<Connection>,pub unavailable_reason:Option<String>}
+pub struct OcrStore {pub dir:PathBuf,pub exe:PathBuf,pub data:Mutex<Data>,pub cancels:Mutex<HashMap<String,Arc<AtomicBool>>>,pub proposals:super::assistant::Proposals,pub sample_worker:Mutex<Option<super::worker::Worker>>,db:Mutex<Connection>,pub unavailable_reason:Option<String>}
 #[derive(Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 struct StoredTask {id:String,created:u64,status:String,#[serde(default)]concurrency:usize,#[serde(default)]batch_elapsed_ms:Option<u64>,profiles:Vec<OcrProfile>,file_ids:Vec<String>,#[serde(default)]auto_match:bool,#[serde(default)]workflow:OcrWorkflow,#[serde(default)]cleared_file_ids:Vec<String>}
@@ -26,7 +26,7 @@ fn stored_file(f:&OcrFileResult)->OcrFileResult{
 pub fn atomic_json(path:&Path,value:&impl Serialize)->Result<(),String>{let mut f=tempfile::NamedTempFile::new_in(path.parent().ok_or("无父目录")?).map_err(|e|e.to_string())?;serde_json::to_writer(&mut f,value).map_err(|e|e.to_string())?;f.flush().and_then(|_|f.as_file().sync_all()).map_err(|e|e.to_string())?;f.persist(path).map_err(|e|e.to_string())?;Ok(())}
 impl OcrStore{
     pub fn disabled(dir:&Path,exe:PathBuf,reason:String)->Result<Self,String>{
-        Ok(Self{dir:dir.join("workspace").join("ocr"),exe,data:Mutex::new(Data{profiles:defaults(),tasks:BTreeMap::new(),batches:BTreeMap::new(),grants:HashSet::new(),queue:VecDeque::new(),running:false}),cancels:Mutex::new(HashMap::new()),proposals:Default::default(),db:Mutex::new(Connection::open_in_memory().map_err(|e|e.to_string())?),unavailable_reason:Some(reason)})
+        Ok(Self{dir:dir.join("workspace").join("ocr"),exe,data:Mutex::new(Data{profiles:defaults(),tasks:BTreeMap::new(),batches:BTreeMap::new(),grants:HashSet::new(),queue:VecDeque::new(),running:false}),cancels:Mutex::new(HashMap::new()),proposals:Default::default(),sample_worker:Mutex::new(None),db:Mutex::new(Connection::open_in_memory().map_err(|e|e.to_string())?),unavailable_reason:Some(reason)})
     }
     pub fn ensure_available(&self)->Result<(),String>{if let Some(reason)=&self.unavailable_reason{Err(format!("OCR 暂不可用：{reason}"))}else{Ok(())}}
     pub fn open(dir:&Path,exe:PathBuf)->Result<Self,String>{
@@ -107,7 +107,7 @@ impl OcrStore{
                     recovered_batches.push(b.id.clone());
                 }batches.insert(b.id.clone(),b);}
         }
-        let store=Self{dir:ocr,exe,data:Mutex::new(Data{profiles,tasks,batches,grants,queue:VecDeque::new(),running:false}),cancels:Mutex::new(HashMap::new()),proposals:Default::default(),db:Mutex::new(db),unavailable_reason:None};
+        let store=Self{dir:ocr,exe,data:Mutex::new(Data{profiles,tasks,batches,grants,queue:VecDeque::new(),running:false}),cancels:Mutex::new(HashMap::new()),proposals:Default::default(),sample_worker:Mutex::new(None),db:Mutex::new(db),unavailable_reason:None};
         {let data=store.data.lock().unwrap();for (id,files) in recovered_tasks{let task=&data.tasks[&id];for index in files{store.save_task_file(task,index)?;}store.save_task_header(task)?;}for id in recovered_batches{store.save_batch(&data.batches[&id])?;}}
         Ok(store)
     }

@@ -25,7 +25,7 @@ export function useFilePreview(enabled:boolean,scope:string,entries:Entry[]) {
   const schedule=useCallback(()=>{
     const item=hovering.current;
     if(!enabled||!item||current.current?.pinned||hoverTimer.current||current.current?.entry.path===item.entry.path)return;
-    hoverTimer.current=setTimeout(()=>{hoverTimer.current=null;if(hovering.current?.entry.path===item.entry.path)show(item.entry,item.element,false);},300);
+    hoverTimer.current=setTimeout(()=>{hoverTimer.current=null;if(hovering.current?.entry.path===item.entry.path)show(item.entry,item.element,false);},70);
   },[enabled,show]);
   const hover=(entry:Entry,event:PointerEvent<HTMLElement>)=>{
     if(event.buttons){hovering.current=null;if(!current.current?.pinned)close();return;}

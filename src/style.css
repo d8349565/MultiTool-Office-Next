@@ -55,7 +55,7 @@ h1{font-size:22px;font-weight:650;letter-spacing:-.7px;line-height:1.4}
 .upper-left{position:relative;display:grid;grid-template-columns:minmax(0,var(--col-one)) minmax(0,calc(var(--col-two) - var(--col-one) - 10px)) minmax(0,1fr);gap:10px;min-width:0;min-height:0}
 .upper-right{grid-area:1/2}
 .file-panel{grid-row:2;grid-column:1/-1}
-.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;min-height:0;min-width:0}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;min-height:0;min-width:0;contain:layout style paint}
 .panel-head{display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-shrink:0;min-height:36px;padding:4px 8px;background:var(--surface-alt);border-bottom:1px solid var(--line)}
 .panel-title{display:flex;align-items:center;gap:6px;min-width:0}
 .panel-title h2{font-size:12px;font-weight:600;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

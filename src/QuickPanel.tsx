@@ -83,7 +83,7 @@ export function QuickPanel({ roots, launchers, history, historyError, onRemove, 
       } catch (reason) {
         if (active) setSearch({ keyword, roots, entries: [], limited: false, error: String(reason) });
       }
-    }, 160);
+    }, 25);
     return () => { active = false; window.clearTimeout(timer); };
   }, [keyword, roots]);
 

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import './fileIcon.css';
 
 const icons = import.meta.glob<string>('./assets/file-icons/*.svg', { eager: true, query: '?url', import: 'default' });
@@ -22,11 +23,19 @@ const fileTypes = [
   { kind: 'font', extensions: ['ttf', 'otf', 'woff', 'woff2', 'eot'], label: '字体' },
 ];
 
-export function FileIcon({ extension }: { extension: string }) {
-  const normalized = extension.trim().replace(/^\./, '').toLowerCase();
-  const type = fileTypes.find(item => item.extensions.includes(normalized));
-  const label = normalized ? `${normalized.toUpperCase()} · ${type?.label || '文件'}` : '文件';
-  return <span className={`file-icon file-icon-${type?.kind || 'other'}`} role="img" aria-label={label} title={label}>
-    <img src={icons[`./assets/file-icons/${type?.kind || 'other'}.svg`]} alt="" aria-hidden="true" width={32} height={40} draggable={false} />
-  </span>;
+const extMap = new Map<string, { kind: string; label: string }>();
+for (const item of fileTypes) {
+  for (const ext of item.extensions) {
+    extMap.set(ext, { kind: item.kind, label: item.label });
+  }
 }
+
+export const FileIcon = memo(function FileIcon({ extension }: { extension: string }) {
+  const normalized = extension.trim().replace(/^\./, '').toLowerCase();
+  const type = extMap.get(normalized);
+  const kind = type?.kind || 'other';
+  const label = normalized ? `${normalized.toUpperCase()} · ${type?.label || '文件'}` : '文件';
+  return <span className={`file-icon file-icon-${kind}`} role="img" aria-label={label} title={label}>
+    <img src={icons[`./assets/file-icons/${kind}.svg`]} alt="" aria-hidden="true" width={32} height={40} draggable={false} decoding="async" />
+  </span>;
+});

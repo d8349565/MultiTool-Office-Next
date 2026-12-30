@@ -152,7 +152,7 @@ fn dense_batch_benchmark() {
                 let batch_id=task.workflow.rename_batch_id.clone();
                 for item in &data.batches[&batch_id].items {
                     if let Some(change)=&item.pdf{
-                        assert_eq!(store::fingerprint(Path::new(&change.backup)).unwrap(),item.fingerprint);
+                        assert!(change.backup.is_empty());
                         assert_eq!(store::fingerprint(Path::new(&item.target)).unwrap(),change.output_fingerprint);
                     }
                 }
@@ -171,10 +171,10 @@ fn dense_batch_benchmark() {
                 let reopened=OcrStore::open(&state.dir,state.ocr.exe.clone()).unwrap();
                 let reopened=reopened.data.lock().unwrap();
                 for item in undone.items{
-                    assert_eq!(store::fingerprint(Path::new(&item.original)).unwrap(),item.fingerprint);
+                    assert_eq!(store::fingerprint(Path::new(&item.original)).unwrap(),pdf_output::current_hash(&item,false));
                     let file=reopened.tasks[&id].files.iter().find(|f|f.id==item.file_id).unwrap();
                     assert_eq!(file.path,item.original);
-                    assert_eq!(file.fingerprint,item.fingerprint);
+                    assert_eq!(file.fingerprint,pdf_output::current_hash(&item,false));
                     if let Some(change)=&item.pdf{
                         assert_eq!(pdf_output::plan(file,Path::new(&file.path)).unwrap().turns,change.turns);
                     }

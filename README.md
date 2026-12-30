@@ -94,7 +94,7 @@ Import scanned PDFs or images, extract fields such as company, date, and documen
 - Invalid filename characters such as slashes are automatically replaced with underscores without requiring review. Extracted values and exports retain the original text; truncated names and uncertain recognition still require review.
 - Renaming checks file state and naming conflicts, reports partial failures, and supports undo. Export an exceptions CSV and retry failed undo operations after resolving file locks or conflicts.
 
-When OCR confirms a 90°, 180° or 270° correction on a recognized PDF page, renaming also saves that page's viewing direction. It does not rasterize the document. The original moves to an adjacent `OCR 原件备份` folder. Keep it there for undo. If the original name is taken or either file changes, undo stops. Pages outside the selected range stay unchanged. Slight skew correction is used only for recognition. Signed or encrypted PDFs requiring a turn are left untouched.
+When OCR confirms a 90°, 180° or 270° correction on a recognized PDF page, renaming saves the corrected orientation without rasterizing the document or keeping an extra copy. Undo restores the original filename and reverses the recorded rotations. The saved PDF may differ from the original at the byte level. If the original name is taken or the file changes, undo stops. Pages outside the selected range stay unchanged. Slight skew correction is used only for recognition. Signed or encrypted PDFs requiring a turn are left untouched.
 
 See the [OCR profile and example guide](ocr-samples/OCR提示词与案例使用指南.md) (Chinese) for purchase contracts, quotations, delivery notes, and other forms.
 

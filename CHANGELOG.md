@@ -2,15 +2,32 @@
 
 ## 未发布 / Unreleased
 
+## v0.8.0 - 2026-12-30
+
 ### Improvements
 
+- Zoom, rotate and jump to pages in document previews. Select text on supported PDF and Office pages. Word text previews retain hyperlink text when page rendering is unavailable.
+- Switch Excel sheets, inspect formulas and copy cell values. Print layout uses a temporary copy with saved values where possible. If rendering is unavailable or formulas cannot be safely excluded, the preview returns to the worksheet and lets you retry.
+- Preview code with syntax highlighting, format JSON without rounding long numbers and read CSV columns beyond Z.
+- Search and background indexing now use a consistent lock order. Large folders render only the rows in view, and resizing the fourth folder pane keeps its new width.
 - On Windows, dropping files into the workspace reuses the file list received when the drag entered the window. This avoids a freeze when the source app stalls on a second request.
 - Selecting a filtered folder keeps matching siblings visible and shows all its subfolders. Press Enter to open a unique match or Esc to clear the folder filter without losing your place.
 
 ### 修复与改进
 
+- 文档预览支持缩放、旋转、跳页，带文字层的 PDF 和部分 Office 页面可直接选字复制。Word 回退到文字预览时保留超链接文字。
+- Excel 可切换工作表、查看公式和复制单元格。原样版式优先在临时副本中使用已保存的值。无法安全处理公式或转换失败时，自动返回表格视图，可再次尝试。
+- 代码预览增加语法高亮，格式化 JSON 时保留长数字原文，CSV 超过 26 列后继续显示 AA、AB 等列名。
+- 修复搜索与后台索引同时进行时可能卡住的问题。大目录按需显示可见行，调整第四级目录宽度时不再弹回。
 - 修复在 Windows 上从其他应用拖入文件时，松手后可能卡住的问题。工作区复用本次拖入的文件清单，取消拖动后立即清除。
 - 选中筛选出的目录后，同级保留匹配结果，下一级显示全部子目录。只有一个匹配项时可按 Enter 进入，按 Esc 清除目录筛选，保留当前位置和文件筛选条件。
+
+### Compatibility / 使用说明
+
+- **OCR rename no longer keeps an extra copy of a rotated PDF.** Undo restores the filename and page orientation, but the bytes may differ. Keep a separate original if needed. Recognition alone leaves files unchanged. Keep existing backups for undoing older batches.
+- **OCR 改名保存 PDF 转正方向时不再另存原件。** 撤销可恢复文件名和页面方向，文件字节可能与原件不同。需要完整保留原件时，请先自行备份。「仅识别」不修改文件。旧批次撤销仍需保留原有备份。
+- Office page layout requires a compatible local installation of Office, WPS or LibreOffice. Office 原样版式需要本机安装兼容的 Office、WPS 或 LibreOffice。
+- Windows x64 · Microsoft Edge WebView2 · Application build / 应用构建版本 `2026.1230.1114`。
 
 ## v0.7.1 - 2026-12-21
 

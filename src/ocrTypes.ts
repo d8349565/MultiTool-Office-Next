@@ -66,7 +66,7 @@ export const defaultWorkflow:OcrWorkflowOptions={exportFormat:'none',exportDirec
 export const oneClickWorkflow=(options:OcrWorkflowOptions):OcrWorkflowOptions=>({...options,rename:'apply',renameConfirmed:true});
 export interface OcrRenameItem {
   fileId: string; original: string; target: string; status: string; error: string; warning?:string;
-  pdf?:{turns:Record<string,90|180|270>;backup:string};
+  pdf?:{turns:Record<string,90|180|270>};
 }
 export interface OcrRenameBatch { id: string; taskId: string; status: string; items: OcrRenameItem[]; summary?:{success:number;failed:number;pending:number;blocked:number} }
 export function completedOcrFileIds(task:OcrTask,batches:OcrRenameBatch[]):string[] {

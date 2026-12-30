@@ -164,12 +164,15 @@ pub struct OcrRenameItem {
     #[serde(default)]pub warning:String,
     #[serde(default,skip_serializing_if="Option::is_none")]pub pdf:Option<OcrPdfChange>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct OcrPdfChange {
     pub turns:BTreeMap<u32,u16>,
-    pub backup:String,
+    // Only older batches have a permanent original to restore.
+    #[serde(default,skip_serializing_if="String::is_empty")]pub backup:String,
     pub output_fingerprint:String,
+    #[serde(default,skip_serializing_if="String::is_empty")]pub undo_fingerprint:String,
+    #[serde(default,skip_serializing_if="String::is_empty")]pub swap_dir:String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct OcrRenameSummary {pub success:usize,pub failed:usize,pub pending:usize,pub blocked:usize}

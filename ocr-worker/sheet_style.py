@@ -97,17 +97,25 @@ def color(node, theme):
     return "#" + base.lower()
 
 
+SAFE_FONT = re.compile(r"^[\w\u4e00-\u9fff\u3000-\u303f\s\-+.,()]{1,48}$")
+
+
 def parse_font(node, theme):
     size = node.find(S + "sz")
     try:
         points = float(size.get("val")) if size is not None else 11.0
     except (TypeError, ValueError):
         points = 11.0
+    name_node = node.find(S + "name")
+    family = name_node.get("val", "").strip() if name_node is not None else ""
+    if not family or not SAFE_FONT.fullmatch(family):
+        family = None
     underline = node.find(S + "u")
     return dict(
         b=on(node.find(S + "b")), i=on(node.find(S + "i")), s=on(node.find(S + "strike")),
         u=underline is not None and underline.get("val", "single") != "none",
         sz=points if 1 <= points <= 72 else 11.0, c=color(node.find(S + "color"), theme),
+        ff=family,
     )
 
 
@@ -148,6 +156,7 @@ def parse_styles(root, theme):
     fills = [parse_fill(node, theme) for node in children(root, "fills")]
     borders = [parse_border(node, theme) for node in children(root, "borders")]
     base_size = fonts[0]["sz"] if fonts else 11.0
+    base_font = fonts[0].get("ff") if fonts else None
     xfs = []
     for xf in children(root, "cellXfs"):
         font = pick(fonts, xf.get("fontId", "0")) or {}
@@ -159,6 +168,8 @@ def parse_styles(root, theme):
             css["c"] = font["c"]
         if font.get("sz") and font["sz"] != base_size:
             css["sz"] = font["sz"]
+        if font.get("ff") and font["ff"] != base_font:
+            css["ff"] = font["ff"]
         fill = pick(fills, xf.get("fillId", "0"))
         if fill and fill.lower() != "#ffffff":
             css["bg"] = fill
@@ -168,11 +179,19 @@ def parse_styles(root, theme):
         horizontal = None
         if align is not None:
             horizontal = align.get("horizontal")
-            vertical = {"center": "middle", "top": "top"}.get(align.get("vertical", ""))
+            vertical = {"center": "middle", "top": "top", "bottom": "bottom"}.get(align.get("vertical", ""))
             if vertical:
                 css["v"] = vertical
             if align.get("wrapText") in {"1", "true"}:
                 css["w"] = 1
+            if align.get("shrinkToFit") in {"1", "true"}:
+                css["sh"] = 1
+            try:
+                rot = int(align.get("textRotation", "0"))
+            except ValueError:
+                rot = 0
+            if 1 <= rot <= 180 or rot == 255:
+                css["rot"] = rot
             try:
                 indent = int(align.get("indent", "0"))
             except ValueError:
@@ -184,7 +203,7 @@ def parse_styles(root, theme):
         except ValueError:
             code = 0
         xfs.append(dict(fmt=formats.get(code) or BUILTIN_FORMATS.get(code, "General"), css=css, h=horizontal))
-    return dict(xfs=xfs, formats=formats, size=base_size)
+    return dict(xfs=xfs, formats=formats, size=base_size, font=base_font)
 
 
 def cell_format(styles, index):

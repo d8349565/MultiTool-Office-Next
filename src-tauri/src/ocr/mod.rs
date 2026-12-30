@@ -18,10 +18,14 @@ const MAX_CONCURRENT_FILES: usize = 8;
 
 #[tauri::command]pub async fn ocr_preview_sample(state:tauri::State<'_,Arc<AppState>>,path:String,page:u32)->Result<Value,String>{
     if !(1..=10000).contains(&page){return Err("预览页码无效".into());}
-    let exe=state.ocr.exe.clone();
+    let state=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
         let path=store::safe_file(Path::new(&path))?;
-        worker::Worker::spawn(&exe)?.preview(&path.to_string_lossy(),page)
+        let mut slot=state.ocr.sample_worker.lock().unwrap();
+        if slot.is_none(){*slot=Some(worker::Worker::spawn(&state.ocr.exe)?);}
+        let result=slot.as_mut().unwrap().preview(&path.to_string_lossy(),page);
+        if result.is_err(){*slot=None;}
+        result
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -175,7 +179,7 @@ fn merge_profile(orig: OcrProfile, desc: &str, mut generated: OcrProfile) -> Ocr
     state.ocr.ensure_available()?;
     let mut files=vec![];let mut errors=vec![];let mut seen=HashSet::new();
     for path in paths{let p=Path::new(&path);let candidates:Vec<_>=if p.is_dir(){walkdir::WalkDir::new(p).follow_links(false).into_iter()
-        .filter_entry(|e|e.depth()==0||e.file_name()!=pdf_output::BACKUPS)
+        .filter_entry(|e|e.depth()==0||!e.file_type().is_dir()||!pdf_output::is_internal_dir(e.file_name()))
         .filter_map(|e|match e{Ok(e)if e.file_type().is_file()&&store::supported(e.path())=>Some(e.path().to_path_buf()),Err(e)=>{errors.push(e.to_string());None},_=>None}).take(2001).collect()}else{vec![p.to_path_buf()]};
         for candidate in candidates{if files.len()>=2000{errors.push("每次最多导入 2000 个文件".into());break;}match store::safe_file(&candidate){Ok(p)=>{let s=p.to_string_lossy().into_owned();if seen.insert(s.to_lowercase()){files.push(s);}},Err(e)=>errors.push(format!("{}：{e}",candidate.display()))}}
     }let mut d=state.ocr.data.lock().unwrap();d.grants.extend(files.iter().cloned());Ok(OcrImportResult{files,errors})}).await.map_err(|e|e.to_string())?}
@@ -532,7 +536,7 @@ fn recognize_file(file:&mut OcrFileResult, profiles:&[OcrProfile], exe:&Path,
         }
         if let Some(t)=&timings.engine{
             if t.orientation_retries>0{logs.push("OCR 初次识别与字段位置或文字方向不符，已将整页转正并重新识别，仅采用复查后的文字和坐标。".into());}
-            if !timings.pdf_turns.is_empty(){logs.push("PDF 已按页摆正后提取，执行改名时会写入页面方向并备份原件。".into());}
+            if !timings.pdf_turns.is_empty(){logs.push("PDF 已按页摆正后提取，执行改名时会保存页面方向。".into());}
             if t.text_pages>probe_text_pages&&!timings.page_fallback{logs.push("已直接读取 PDF 可见文字，原文行分数表示直接提取，不是模型置信度".into());}
         }
         let ocr_elapsed=(ocr_start.elapsed().as_millis() as u64).saturating_sub(timings.extract_ms);
@@ -856,7 +860,7 @@ pub(crate) fn invalidate_workspace_paths(store:&OcrStore,d:&mut store::Data,orig
     }
     for batch in d.batches.values_mut(){
         let mut changed=false;
-        for item in &mut batch.items{if affected(&item.original)||affected(&item.target)||item.pdf.as_ref().is_some_and(|p|affected(&p.backup)){item.status="conflict".into();item.error="工作区改名已使旧路径失效；禁止继续改名或撤销，请人工核对".into();changed=true;}}
+        for item in &mut batch.items{if affected(&item.original)||affected(&item.target)||item.pdf.as_ref().is_some_and(|p|!p.backup.is_empty()&&affected(&p.backup)){item.status="conflict".into();item.error="工作区改名已使旧路径失效；禁止继续改名或撤销，请人工核对".into();changed=true;}}
         if changed{batch.status="invalidated".into();batch.summarize();store.save_batch(batch)?;}
     }
     d.grants.retain(|path|!affected(path));Ok(())
@@ -915,7 +919,7 @@ fn apply_rename(state:&AppState,batch_id:String,undo:bool,cancel:Option<&AtomicB
             if cancel.is_some_and(|c|c.load(Ordering::Relaxed)){return Err("操作已取消，原件未改动".into());}
             batch.items[i].status=if undo{"undoing"}else{"applying"}.into();state.ocr.save_rename_item(&batch,i)?;
             if let Some(saved)=d.batches.get_mut(&batch_id){saved.status=batch.status.clone();saved.items[i]=batch.items[i].clone();}
-            if let Some(pdf)=prepared{pdf.commit(&batch.items[i],undo)?;}
+            if let Some(pdf)=prepared{pdf.commit(&mut batch.items[i],undo)?;}
             else if from!=to{store::move_no_replace(Path::new(from),Path::new(to))?;}Ok(())
         })();
         match result{

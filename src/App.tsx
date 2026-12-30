@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, lazy, Suspense, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties } from 'react';
 import { FluentProvider, webDarkTheme, webLightTheme, Button, Checkbox, type Theme } from '@fluentui/react-components';
 import { IconContext, FolderSimple, MagnifyingGlass, Command, Sparkle, GearSix, Info, CaretRight, ArrowSquareOut, Copy, ArrowClockwise, Plus, FileText, X, ArrowLeft, ArrowRight, SquaresFour, ArrowUpRight, FunnelSimple, HardDrives, Sun, Moon, CheckSquare, PencilSimple, ArrowCounterClockwise } from '@phosphor-icons/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -6,23 +6,18 @@ import { listen } from '@tauri-apps/api/event';
 import { api, copy, pick, demo, desktop } from './api';
 import type { Settings, Status, Bootstrap, Entry, Results, Proposal } from './types';
 import { basename, cleanPath, selectLevel, locateTrail, samePath, relativePath, sizeLabel, isWithin, openActionKey, renamedPath } from './domain';
-import { DirectoryPanel, Empty, IconButton, Modal, Skeleton, Splitter } from './components';
-import { ProposalDiff } from './ProposalDiff';
+import { Empty, IconButton, MemoDirectoryPanel, Modal, Skeleton, Splitter } from './components';
 import { hasPricingChange } from './assistantPricing';
 import type { OcrDiagnosticRequest } from './OcrDiagnosticShare';
-import { SettingsView, isSettingsModule, type ModuleId } from './SettingsView';
-import { AboutView } from './AboutView';
+import type { ModuleId } from './SettingsView';
 import { NetworkConsent, NetworkIndicator, openSetup } from './NetworkControls';
 import { SetupWizard } from './SetupWizard';
-import { ToolsWorkbench } from './ToolsWorkbench';
 import { DirectoryFilter } from './DirectoryFilter';
-import { QuickPanel } from './QuickPanel';
 import { useQuickHistory } from './quickHistory';
 import { useFilePreview } from './useFilePreview';
-import { FilePreview } from './FilePreview';
 import { FileIcon } from './FileIcon';
 import { useFileDrag } from './useFileDrag';
-import { WorkspaceRenameDialog, WorkspaceRenameHistory, type RenameRecord } from './WorkspaceRename';
+import type { RenameRecord } from './WorkspaceRename';
 import { ariaShortcut, defaultShortcuts, keyboardShortcut, shortcutLabels, shortcutText } from './shortcuts';
 const moduleNavigation=[
   {id:'files',icon:<FolderSimple/>},
@@ -31,9 +26,21 @@ const moduleNavigation=[
   {id:'todo',icon:<CheckSquare/>},
 ] as const;
 const pageModuleMap: Record<string, ModuleId> = { files: 'workspace', tools: 'tools', ocr: 'integrations', todo: 'workspace' };
+const settingsModuleSet = new Set<string>(['workspace','shortcuts','tools','model','assistant','pricing','integrations','privacy','transfer']);
+const isSettingsModule = (v: string): v is ModuleId => settingsModuleSet.has(v);
+const dateFormatter = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+const iconContextValue = { size: 18, weight: 'regular' as const };
 const Assistant=lazy(()=>import('./Assistant'));
 const OcrWorkbench=lazy(()=>import('./OcrWorkbench'));
 const TodoWorkbench=lazy(()=>import('./TodoWorkbench'));
+const SettingsView=lazy(()=>import('./SettingsView').then(m=>({default:m.SettingsView})));
+const AboutView=lazy(()=>import('./AboutView').then(m=>({default:m.AboutView})));
+const QuickPanel=lazy(()=>import('./QuickPanel').then(m=>({default:m.QuickPanel})));
+const ToolsWorkbench=lazy(()=>import('./ToolsWorkbench').then(m=>({default:m.ToolsWorkbench})));
+const ProposalDiff=lazy(()=>import('./ProposalDiff').then(m=>({default:m.ProposalDiff})));
+const FilePreview=lazy(()=>import('./FilePreview').then(m=>({default:m.FilePreview})));
+const WorkspaceRenameDialog=lazy(()=>import('./WorkspaceRename').then(m=>({default:m.WorkspaceRenameDialog})));
+const WorkspaceRenameHistory=lazy(()=>import('./WorkspaceRename').then(m=>({default:m.WorkspaceRenameHistory})));
 const initialStatus:Status={scanning:false,count:0,scanned:0,errors:[],generation:0};
 const fileSelectionKey=(entry:Entry)=>cleanPath(entry.path).toLowerCase();
 function storedPercent(variable:string,fallback:number){try{const value=parseFloat(localStorage.getItem(`office-${variable}`)||'');return Number.isFinite(value)?value:fallback;}catch{return fallback;}}
@@ -59,7 +66,7 @@ function useDirs(path:string,generation:number){
   },[path,generation]);
   return data.path===path?data:{items:[],busy:!!path,error:'',path};
 }
-function useDebounce<T>(value:T,delay=140){const [result,setResult]=useState(value);useEffect(()=>{const timer=setTimeout(()=>setResult(value),delay);return()=>clearTimeout(timer);},[value,delay]);return result;}
+function useDebounce<T>(value:T,delay=30){const [result,setResult]=useState(value);useEffect(()=>{const timer=setTimeout(()=>setResult(value),delay);return()=>clearTimeout(timer);},[value,delay]);return result;}
 
 export default function App(){
   const [diagnosticRequest,setDiagnosticRequest]=useState<OcrDiagnosticRequest|null>(null);
@@ -150,24 +157,34 @@ export default function App(){
   useEffect(()=>{if(settings&&!settings.roots.some(r=>samePath(r,root))){locating.current=null;setRoot(settings.roots[0]||'');setTrail([]);setDeepSelected(null);setSelectedPaths(new Set());}},[settings?.roots,root]);
   useEffect(()=>{
     let alive=true;
-    const timer=setInterval(()=>{
-      void api<Status>('index_status').then(s=>{
-        if(!alive)return;
-        setStatus(prev=>{
-          if(
-            prev.scanning===s.scanning&&
-            prev.count===s.count&&
-            prev.scanned===s.scanned&&
-            prev.generation===s.generation&&
-            prev.errors.length===s.errors.length&&
-            prev.errors.every((e,i)=>e===s.errors[i])
-          ){
-            return prev;
-          }
-          return s;
-        });
-      }).catch(()=>{});
-    },1000);
+    const applyStatus=(s:Status)=>{
+      if(!alive)return;
+      setStatus(prev=>{
+        if(
+          prev.scanning===s.scanning&&
+          prev.count===s.count&&
+          prev.scanned===s.scanned&&
+          prev.generation===s.generation&&
+          prev.errors.length===s.errors.length&&
+          prev.errors.every((e,i)=>e===s.errors[i])
+        ){
+          return prev;
+        }
+        return s;
+      });
+    };
+    if(desktop){
+      const unlisten=listen<Status>('index-status',event=>applyStatus(event.payload));
+      void api<Status>('index_status').then(applyStatus).catch(()=>{});
+      // Pre-warm PDFium & FilePreview chunk on idle so very first preview is instant!
+      const warmTimer=setTimeout(()=>{
+        void api('warmup_file_preview').catch(()=>{});
+        void import('./FilePreview').catch(()=>{});
+        void import('./QuickPanel').catch(()=>{});
+      },400);
+      return()=>{alive=false;clearTimeout(warmTimer);void unlisten.then(stop=>stop());};
+    }
+    const timer=setInterval(()=>{void api<Status>('index_status').then(applyStatus).catch(()=>{});},5000);
     return()=>{alive=false;clearInterval(timer);};
   },[]);
   useEffect(()=>{const m=matchMedia('(prefers-color-scheme: dark)');const fn=()=>setSystemDark(m.matches);m.addEventListener('change',fn);return()=>m.removeEventListener('change',fn);},[]);
@@ -210,7 +227,8 @@ export default function App(){
       const width=area.getBoundingClientRect().width;if(width<1||window.innerWidth<768)return;
       const clamp=(value:number,min:number,max:number)=>Math.max(min,Math.min(max,value));
       const left=showDeep?clamp(storedPercent('--left',75),500/width*100,100-170/width*100):100;
-      area.style.setProperty('--left',`${left}%`);
+      // During a drag the CSS width is newer than the saved preference.
+      if(!area.querySelector('.splitter.left[data-drag="true"]'))area.style.setProperty('--left',`${left}%`);
       const available=ancestors.getBoundingClientRect().width;if(available<500)return;
       const first=clamp(storedPercent('--col-one',33),160/available*100,100-340/available*100);
       const second=clamp(storedPercent('--col-two',66),first+170/available*100,100-170/available*100);
@@ -261,7 +279,7 @@ export default function App(){
     return()=>{active=false;};
   },[q,f,current,root,recursive,extension,after,offset,status.generation,locationRevision]);
   const dark=settings?.theme==='dark'||(settings?.theme==='system'&&systemDark);
-  const theme:Theme={...(dark?webDarkTheme:webLightTheme),fontFamilyBase:'"Geist Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif',colorBrandBackground:dark?'#c2e783':'#293329',colorBrandBackgroundHover:dark?'#d0efa4':'#3a4937',colorBrandBackgroundPressed:dark?'#aed866':'#182217',colorNeutralForegroundOnBrand:dark?'#172014':'#f7faf2',borderRadiusMedium:'8px',colorCompoundBrandBackground:'#5b753c',colorCompoundBrandBackgroundHover:'#49622f',colorCompoundBrandStroke:'#657e43'};
+  const theme=useMemo<Theme>(()=>({...(dark?webDarkTheme:webLightTheme),fontFamilyBase:'"Geist Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif',colorBrandBackground:dark?'#c2e783':'#293329',colorBrandBackgroundHover:dark?'#d0efa4':'#3a4937',colorBrandBackgroundPressed:dark?'#aed866':'#182217',colorNeutralForegroundOnBrand:dark?'#172014':'#f7faf2',borderRadiusMedium:'8px',colorCompoundBrandBackground:'#5b753c',colorCompoundBrandBackgroundHover:'#49622f',colorCompoundBrandStroke:'#657e43'}),[dark]);
   async function run(fn:()=>Promise<unknown>){try{await fn();}catch(e){setNotice(String(e));}}
   function saved(next:Settings){if(next.recursive!==settings?.recursive)setRecursive(next.recursive);if(next.filter!==settings?.filter)setFilter(next.filter);setSettings(next);if(!next.roots.some(r=>samePath(r,root))){setRoot(next.roots[0]||'');browseTo([]);}}
   async function addRoot(){if(!settings)return;const path=await pick(true);if(path){const next=await api<Settings>('save_settings',{next:{...settings,roots:[...new Set([...settings.roots,path])]}});saved(next);setRoot(path);browseTo([]);}}
@@ -335,12 +353,18 @@ export default function App(){
     setNotice(record.warning||(record.status==='undone'?'已撤销改名':'已完成改名，可在改名记录中撤销'));
     void locatePath(to,record.isDir).catch(error=>setNotice(`文件操作已完成，定位失败：${String(error)}`));
   }
-  const directoryProps={dragProps,onOpen:(e:Entry)=>openEntry(e),onCopy:copyValue,onRename:beginRename};
+  const openEntryRef = useRef(openEntry); openEntryRef.current = openEntry;
+  const copyValueRef = useRef(copyValue); copyValueRef.current = copyValue;
+  const beginRenameRef = useRef(beginRename); beginRenameRef.current = beginRename;
+  const stableOpenDirEntry = useCallback((e: Entry) => openEntryRef.current(e), []);
+  const stableCopyValue = useCallback((s: string) => copyValueRef.current(s), []);
+  const stableBeginRename = useCallback((e: Entry) => beginRenameRef.current(e), []);
+  const directoryProps = useMemo(() => ({ dragProps, onOpen: stableOpenDirEntry, onCopy: stableCopyValue, onRename: stableBeginRename }), [dragProps, stableOpenDirEntry, stableCopyValue, stableBeginRename]);
   const viewContext={page,root,currentDirectory:current,selectedDirectories:trail,query,filter,recursive,selectedFile:selectedFile?{name:selectedFile.name,path:selectedFile.path}:null};
   const indexLabel=status.scanning?`正在索引 ${status.scanned.toLocaleString()} 个文件`:`${status.count.toLocaleString()} 个文件已就绪`;
   const scopeLabel=q?`“${q}” · 所有工作目录`:basename(current);
   const ocrPaths=selectedFiles.filter(entry=>/^(pdf|png|jpe?g|bmp|tiff?)$/i.test(entry.extension)).map(entry=>entry.path);
-  return <FluentProvider theme={theme} className={`office-app ${dark?'dark':''}`}><IconContext.Provider value={{size:18,weight:'regular'}}>
+  return <FluentProvider theme={theme} className={`office-app ${dark?'dark':''}`}><IconContext.Provider value={iconContextValue}>
     <header className="app-header">
       <div className="wordmark"><span className="brand-mark"><SquaresFour size={22} weight="fill"/></span><span>MultiTool <strong>Office</strong></span></div>
       <nav aria-label="主导航">{moduleNavigation.map(t=>{
@@ -403,12 +427,12 @@ export default function App(){
           </div>
           {!root?<div className="onboarding"><div className="onboarding-icon"><FolderSimple size={46} weight="thin"/></div><h2>给工作资料一个入口。</h2><p>添加常用目录，保留三级路径同时可见。<br/>所有文件信息都保存在本机。</p><Button appearance="primary" size="large" icon={<Plus/>} onClick={()=>void run(addRoot)}>添加工作目录</Button><button className="text-button" onClick={()=>openSettings('transfer')}>导入配置文件 <ArrowUpRight/></button></div>:<div className={`workspace-grid ${showDeep?'has-deep':'without-deep'}`} ref={workspace} style={{'--left':`${showDeep?storedPercent('--left',75):100}%`,'--top':`${Math.max(30,Math.min(65,storedPercent('--top',36)))}%`} as CSSProperties}>
             <div className="upper-left" ref={columns} style={{'--col-one':`${storedPercent('--col-one',33)}%`,'--col-two':`${storedPercent('--col-two',66)}%`} as CSSProperties}>
-              <DirectoryPanel title="第一级目录" parent={root} selected={trail[0]} {...d1} {...directoryProps} filterText={filterAt(0)} onSelect={e=>choose(0,e)}/>
-              <DirectoryPanel title="第二级目录" parent={trail[0]||''} selected={trail[1]} {...d2} {...directoryProps} filterText={filterAt(1)} onSelect={e=>choose(1,e)}/>
-              <DirectoryPanel title="第三级目录" parent={trail[1]||''} selected={trail[2]} {...d3} {...directoryProps} filterText={filterAt(2)} onSelect={e=>choose(2,e)}/>
+              <MemoDirectoryPanel title="第一级目录" parent={root} selected={trail[0]} {...d1} {...directoryProps} filterText={filterAt(0)} onSelect={e=>choose(0,e)}/>
+              <MemoDirectoryPanel title="第二级目录" parent={trail[0]||''} selected={trail[1]} {...d2} {...directoryProps} filterText={filterAt(1)} onSelect={e=>choose(1,e)}/>
+              <MemoDirectoryPanel title="第三级目录" parent={trail[1]||''} selected={trail[2]} {...d3} {...directoryProps} filterText={filterAt(2)} onSelect={e=>choose(2,e)}/>
               <Splitter axis="x" container={columns} variable="--col-one" min={0} max={100} minPixels={[160,160]} nextVariable="--col-two"/><Splitter axis="x" container={columns} variable="--col-two" min={0} max={100} minPixels={[160,160]} previousVariable="--col-one"/>
             </div>
-            {showDeep&&<DirectoryPanel title={trail.length>3?`第${trail.length+1}级目录`:'第四级目录'} parent={deepParent} selected={deepSelected&&samePath(deepSelected.parent,deepParent)?deepSelected.entry.path:undefined} {...d4} {...directoryProps} filterText={filterAt(trail.length)} className="upper-right" onSelect={filterAt(trail.length).trim()?enterDeep:selectDeep} onEnter={enterDeep} onBack={trail.length>3?()=>browseTo(trail.slice(0,-1)):undefined}/>}
+            {showDeep&&<MemoDirectoryPanel title={trail.length>3?`第${trail.length+1}级目录`:'第四级目录'} parent={deepParent} selected={deepSelected&&samePath(deepSelected.parent,deepParent)?deepSelected.entry.path:undefined} {...d4} {...directoryProps} filterText={filterAt(trail.length)} className="upper-right" onSelect={filterAt(trail.length).trim()?enterDeep:selectDeep} onEnter={enterDeep} onBack={trail.length>3?()=>browseTo(trail.slice(0,-1)):undefined}/>}
             <section className="file-panel panel" aria-labelledby="workspace-file-heading" onContextMenu={event=>event.preventDefault()}>
               <div className="panel-head">
                 <div className="panel-title">
@@ -447,7 +471,7 @@ export default function App(){
                         </div>
                         <div className="file-meta">
                           <span>{sizeLabel(e.size)}</span>
-                          <span>{new Date(e.modified*1000).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'})}</span>
+                          <span>{dateFormatter.format(e.modified*1000)}</span>
                         </div>
                       </div>;
                     })}
@@ -484,21 +508,21 @@ export default function App(){
             {showDeep&&<Splitter axis="x" container={workspace} variable="--left" min={0} max={100} minPixels={[500,160]}/>}<Splitter axis="y" container={workspace} variable="--top" min={30} max={65}/>
           </div>}
         </div>
-        <div className="tools-page" hidden={page!=='tools'}><ToolsWorkbench launchers={settings.launchers} pendingActions={pendingActions} onLaunch={id=>launchTool(id)} onOpenFolder={id=>launchTool(id,true)} onCopyPath={copyValue} onOpenSettings={tab=>openSettings(tab||'tools')}/></div>
+        <div className="tools-page" hidden={page!=='tools'}>{page==='tools'&&<Suspense fallback={<Skeleton/>}><ToolsWorkbench launchers={settings.launchers} pendingActions={pendingActions} onLaunch={id=>launchTool(id)} onOpenFolder={id=>launchTool(id,true)} onCopyPath={copyValue} onOpenSettings={tab=>openSettings(tab||'tools')}/></Suspense>}</div>
         {(ocrVisited||page==='ocr')&&<Suspense fallback={<Skeleton/>}><OcrWorkbench visible={page==='ocr'} incoming={ocrIncoming} onDiagnose={request=>{setDiagnosticRequest(request);setAssistant(true);}} onConsumed={done=>setOcrIncoming(current=>current.filter(path=>!done.includes(path)))}/></Suspense>}
         {(todoVisited||page==='todo')&&<Suspense fallback={<Skeleton/>}><TodoWorkbench visible={page==='todo'} reminderRequest={todoReminder}/></Suspense>}
       </main>
       <footer className="statusbar"><span><span className="status-dot"/>本地工作台</span><span>{root?basename(root):'添加目录即可开始'}<span className="status-divider"/>{status.scanning?'正在同步索引':'文件信息保存在本机'}</span><span className="statusbar-right"><button onClick={()=>setQuick(true)} title={quickShortcutHint}>快捷面板 {shortcuts.quick&&<kbd>{shortcutText(shortcuts.quick)}</kbd>}</button><IconButton label={dark?'切换浅色':'切换深色'} onClick={()=>void run(async()=>saved(await api<Settings>('save_settings',{next:{...settings,theme:dark?'light':'dark'}})))}>{dark?<Sun/>:<Moon/>}</IconButton></span></footer>
       <Suspense fallback={null}><Assistant diagnosticRequest={diagnosticRequest} onDiagnosticConsumed={()=>setDiagnosticRequest(null)} onWorkspaceSettings={()=>openSettings('assistant')} settings={settings} onModelSettings={()=>openSettings('model')} onPricingSettings={()=>openSettings('pricing')} onLocate={path=>{const found=settings.roots.find(r=>isWithin(path,r));if(!found){void run(()=>api('open_path',{path,reveal:false}));return;}setRoot(found);setTrail(locateTrail(found,path));setQuery('');setPage('files');setAssistant(false);}} open={assistant} onClose={()=>setAssistant(false)} context={viewContext} onProposal={p=>{setProposal(p);setProposalError('');}}/></Suspense>
-      {renameEntry&&<WorkspaceRenameDialog key={renameEntry.path} entry={renameEntry} onChanged={renamed} onClose={()=>setRenameEntry(null)}/>}
-      {renameHistory&&<WorkspaceRenameHistory onChanged={renamed} onClose={()=>setRenameHistory(false)}/>}
-      {about&&<AboutView onClose={()=>setAbout(false)}/>}
+      {renameEntry&&<Suspense fallback={null}><WorkspaceRenameDialog key={renameEntry.path} entry={renameEntry} onChanged={renamed} onClose={()=>setRenameEntry(null)}/></Suspense>}
+      {renameHistory&&<Suspense fallback={null}><WorkspaceRenameHistory onChanged={renamed} onClose={()=>setRenameHistory(false)}/></Suspense>}
+      {about&&<Suspense fallback={null}><AboutView onClose={()=>setAbout(false)}/></Suspense>}
       <SetupWizard settings={settings} onSaved={saved} onAddRoot={addRoot}/>
-      {settingsTab&&<SettingsView settings={settings} initialTab={settingsTab} globalShortcutActive={globalShortcutActive} onSaved={saved} onClose={()=>setSettingsTab(null)}/>}
-      {proposal&&<Modal title={hasPricingChange(proposal)?'确认计价调整':'确认配置变更'} onClose={()=>{if(!proposalBusy)setProposal(null);}} wide><p className="proposal-confirm-hint">{hasPricingChange(proposal)?'检查下方调整建议。确认后用于下一次任务，历史费用保留原单价。':'检查下方调整建议，确认后应用。'}</p><ProposalDiff proposal={proposal}/>{proposalError&&<p className="inline-error" role="alert">{proposalError}</p>}<div className="dialog-actions"><span>需要你的确认才会生效</span><Button disabled={proposalBusy} onClick={()=>{setProposalBusy(true);void api('decide_proposal',{id:proposal.id,approve:false}).then(()=>setProposal(null)).catch(e=>setProposalError(String(e))).finally(()=>setProposalBusy(false));}}>不应用</Button><Button disabled={proposalBusy} appearance="primary" onClick={()=>{setProposalBusy(true);void api<Settings>('decide_proposal',{id:proposal.id,approve:true}).then(s=>{saved(s);setProposal(null);setNotice('配置已更新');}).catch(e=>setProposalError(String(e))).finally(()=>setProposalBusy(false));}}>{proposalBusy?'正在处理…':'确认并应用'}</Button></div></Modal>}
-       {quick&&<QuickPanel roots={settings.roots} launchers={settings.launchers} history={recent.items} historyError={recent.error} onRemove={recent.remove} onClear={recent.clear} onLocate={locatePath} onLaunch={launchTool} onClose={()=>setQuick(false)}/>}
+      {settingsTab&&<Suspense fallback={null}><SettingsView settings={settings} initialTab={settingsTab} globalShortcutActive={globalShortcutActive} onSaved={saved} onClose={()=>setSettingsTab(null)}/></Suspense>}
+      {proposal&&<Modal title={hasPricingChange(proposal)?'确认计价调整':'确认配置变更'} onClose={()=>{if(!proposalBusy)setProposal(null);}} wide><p className="proposal-confirm-hint">{hasPricingChange(proposal)?'检查下方调整建议。确认后用于下一次任务，历史费用保留原单价。':'检查下方调整建议，确认后应用。'}</p><Suspense fallback={<Skeleton/>}><ProposalDiff proposal={proposal}/></Suspense>{proposalError&&<p className="inline-error" role="alert">{proposalError}</p>}<div className="dialog-actions"><span>需要你的确认才会生效</span><Button disabled={proposalBusy} onClick={()=>{setProposalBusy(true);void api('decide_proposal',{id:proposal.id,approve:false}).then(()=>setProposal(null)).catch(e=>setProposalError(String(e))).finally(()=>setProposalBusy(false));}}>不应用</Button><Button disabled={proposalBusy} appearance="primary" onClick={()=>{setProposalBusy(true);void api<Settings>('decide_proposal',{id:proposal.id,approve:true}).then(s=>{saved(s);setProposal(null);setNotice('配置已更新');}).catch(e=>setProposalError(String(e))).finally(()=>setProposalBusy(false));}}>{proposalBusy?'正在处理…':'确认并应用'}</Button></div></Modal>}
+       {quick&&<Suspense fallback={null}><QuickPanel roots={settings.roots} launchers={settings.launchers} history={recent.items} historyError={recent.error} onRemove={recent.remove} onClear={recent.clear} onLocate={locatePath} onLaunch={launchTool} onClose={()=>setQuick(false)}/></Suspense>}
     </>}
-    {preview.target&&<FilePreview key={preview.target.entry.path} target={preview.target} request={preview.request} generation={status.generation} onClose={preview.close} onPin={preview.pinPanel} onEnter={preview.enterPanel} onLeave={preview.leavePanel} onOpen={openEntry}/>}
+    {preview.target&&<Suspense fallback={null}><FilePreview key={preview.target.entry.path} target={preview.target} request={preview.request} generation={status.generation} onClose={preview.close} onPin={preview.pinPanel} onEnter={preview.enterPanel} onLeave={preview.leavePanel} onOpen={openEntry}/></Suspense>}
     {dropHint?<div className="toast" role="status" style={{pointerEvents:'none'}}>{dropHint}</div>:notice&&<div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={()=>setNotice('')}><X/></IconButton></div>}
     <NetworkConsent/>
   </IconContext.Provider></FluentProvider>;

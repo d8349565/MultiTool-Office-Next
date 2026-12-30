@@ -32,6 +32,8 @@ export async function api<T>(command: string, args: Record<string, unknown> = {}
   if (command.startsWith('ocr_')) return (await import('./ocrDemo')).ocrDemo(command,args) as Promise<T>;
   switch (command) {
     case 'file_preview': return previewDemo(String(args.path),Number(args.page)||1,Number(args.sheet)||0) as T;
+    case 'prefetch_file_preview': return true as T;
+    case 'warmup_file_preview': return undefined as T;
     case 'cancel_file_preview': return undefined as T;
     case 'bootstrap': return { settings, status, keys: { model:false } } as T;
     case 'assistant_workspace': return {path:'',readWrite:false,interactiveHtml:false,revision:0,needsReconfirmation:false,modelHost:''} as T;

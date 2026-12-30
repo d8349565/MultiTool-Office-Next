@@ -1,10 +1,11 @@
-// 把后端的“文字矩阵 + 样式表”换算成可直接渲染的表格布局（合并单元格、溢出文字、边框归并）。
+// 把后端的“文字矩阵 + 样式表”换算成可直接渲染的表格布局（合并单元格、溢出文字、边框归并、冻结窗格、富文本）。
 // 纯函数、无 React 依赖；后端数据一律当作不可信输入，颜色/线型/数值都在这里再校验一遍。
 
 export type SheetBorder = [number, string, string]; // 线宽 px、线型、颜色
+export type SheetRichRun = [string] | [string, { b?: 1; i?: 1; u?: 1; s?: 1; c?: string; sz?: number }];
 export interface SheetStyle {
-  b?: 1; i?: 1; u?: 1; s?: 1; w?: 1;
-  c?: string; bg?: string; sz?: number; ind?: number; h?: string; v?: string;
+  b?: 1; i?: 1; u?: 1; s?: 1; w?: 1; sh?: 1;
+  c?: string; bg?: string; sz?: number; ff?: string; ind?: number; h?: string; v?: string; rot?: number;
   bl?: SheetBorder; br?: SheetBorder; bt?: SheetBorder; bb?: SheetBorder;
 }
 export interface SheetGrid {
@@ -16,27 +17,39 @@ export interface SheetGrid {
   merges: number[][];
   gridlines: boolean;
   baseSize: number;
+  baseFont?: string;
+  freeze?: [number, number];
+  formulas?: Record<string, string>;
+  richCells?: Record<string, SheetRichRun[]>;
 }
-export interface SheetCell { col: number; text: string; colSpan: number; rowSpan: number; css: Record<string, string | number> }
+export interface SheetCell {
+  col: number;
+  text: string;
+  colSpan: number;
+  rowSpan: number;
+  css: Record<string, string | number>;
+  runs?: SheetRichRun[];
+}
 export interface SheetRow { height: number; hidden: boolean; cells: SheetCell[] }
-export interface SheetLayout { rows: SheetRow[]; cols: number[]; width: number; fontSize: number }
+export interface SheetLayout { rows: SheetRow[]; cols: number[]; width: number; fontSize: number; fontFamily?: string; freezeRows: number; freezeCols: number }
 
 /** 预览面板很小，整体按 80% 显示；字号、列宽、行高同比缩放，版面比例不变。 */
 export const SHEET_SCALE = 0.8;
 const COLOR = /^#[0-9a-f]{6}$/i;
+const FONT_NAME = /^[\w\u4e00-\u9fff\u3000-\u303f\s\-+.,()]{1,48}$/;
 const LINES = new Set(['solid', 'dashed', 'dotted', 'double']);
 const ALIGN = new Set(['left', 'center', 'right', 'justify']);
-const VERTICAL = new Set(['top', 'middle']);
+const VERTICAL = new Set(['top', 'middle', 'bottom']);
 const NUMERIC_TEXT = /^[\s\-+(¥$€£]*[\d,.]+%?\)?$/;
 
-const color = (value: unknown) => typeof value === 'string' && COLOR.test(value) ? value : undefined;
+export const safeColor = (value: unknown) => typeof value === 'string' && COLOR.test(value) ? value : undefined;
+const safeFont = (value: unknown) => typeof value === 'string' && FONT_NAME.test(value) ? `"${value}", "Microsoft YaHei UI", "Segoe UI", sans-serif` : undefined;
 const px = (points: number) => points * 4 / 3;
-const scaled = (value: number) => Math.round(value * SHEET_SCALE * 10) / 10;
 
 function border(value: unknown): string | undefined {
   if (!Array.isArray(value)) return undefined;
   const [width, kind, tint] = value;
-  if (typeof width !== 'number' || !LINES.has(kind) || !color(tint)) return undefined;
+  if (typeof width !== 'number' || !LINES.has(kind) || !safeColor(tint)) return undefined;
   return `${Math.min(3, Math.max(1, Math.round(width)))}px ${kind} ${tint}`;
 }
 
@@ -52,7 +65,9 @@ export function columnName(index: number) {
   return name;
 }
 
-export function sheetLayout(text: string[][], grid: SheetGrid): SheetLayout {
+export function sheetLayout(text: string[][], grid: SheetGrid, scale = SHEET_SCALE): SheetLayout {
+  const safeScale = Number.isFinite(scale) ? Math.max(0.4, Math.min(2.5, scale)) : SHEET_SCALE;
+  const scaled = (value: number) => Math.round(value * safeScale * 10) / 10;
   const rowCount = text.length, colCount = grid.cols.length;
   const widths = grid.cols.map(value => Math.max(0, Math.min(600, Number(value) || 0)));
   const key = (row: number, col: number) => row * colCount + col;
@@ -93,7 +108,7 @@ export function sheetLayout(text: string[][], grid: SheetGrid): SheetLayout {
       }
 
       const css: Record<string, string | number> = {};
-      const background = color(own.bg), foreground = color(own.c);
+      const background = safeColor(own.bg), foreground = safeColor(own.c);
       if (background) {
         css.backgroundColor = background;
         if (!foreground) {
@@ -110,9 +125,12 @@ export function sheetLayout(text: string[][], grid: SheetGrid): SheetLayout {
       const decoration = [own.u && 'underline', own.s && 'line-through'].filter(Boolean).join(' ');
       if (decoration) css.textDecoration = decoration;
       if (typeof own.sz === 'number' && own.sz > 0) css.fontSize = `${Math.max(7, scaled(px(Math.min(72, own.sz))))}px`;
+      const ff = safeFont(own.ff);
+      if (ff) css.fontFamily = ff;
       if (own.h && ALIGN.has(own.h)) css.textAlign = own.h;
       if (own.v && VERTICAL.has(own.v)) css.verticalAlign = own.v;
       if (own.w) { css.whiteSpace = 'pre-wrap'; css.overflowWrap = 'anywhere'; }
+      if (own.rot === 255) { css.writingMode = 'vertical-rl'; css.textOrientation = 'upright'; }
       if (own.ind && (own.h === undefined || own.h === 'left')) css.paddingLeft = `${scaled(4 + Math.min(15, own.ind) * 9)}px`;
 
       // 每格只画右/下边；相邻格各自声明的同一条边，取先声明者，避免重复和缺失。
@@ -125,11 +143,22 @@ export function sheetLayout(text: string[][], grid: SheetGrid): SheetLayout {
       if (left) css.borderLeft = left;
       if (top) css.borderTop = top;
 
-      cells.push({ col, text: value, colSpan, rowSpan, css });
+      const runs = grid.richCells?.[`${row},${col}`];
+      cells.push({ col, text: value, colSpan, rowSpan, css, ...(runs ? { runs } : {}) });
     }
     const hidden = declared < 0;
     rows.push({ hidden, height: scaled(Math.min(800, declared > 0 ? declared : Number(grid.rowHeight) > 0 ? grid.rowHeight : 20)), cells });
   }
   const cols = widths.map(scaled);
-  return { rows, cols, width: cols.reduce((sum, value) => sum + value, 0), fontSize: Math.max(8, scaled(px(Number(grid.baseSize) > 0 ? grid.baseSize : 11))) };
+  const freezeRows = Array.isArray(grid.freeze) && Number.isInteger(grid.freeze[0]) ? Math.max(0, Math.min(20, grid.freeze[0])) : 0;
+  const freezeCols = Array.isArray(grid.freeze) && Number.isInteger(grid.freeze[1]) ? Math.max(0, Math.min(10, grid.freeze[1])) : 0;
+  return {
+    rows,
+    cols,
+    width: cols.reduce((sum, value) => sum + value, 0),
+    fontSize: Math.max(8, scaled(px(Number(grid.baseSize) > 0 ? grid.baseSize : 11))),
+    fontFamily: safeFont(grid.baseFont),
+    freezeRows,
+    freezeCols,
+  };
 }
