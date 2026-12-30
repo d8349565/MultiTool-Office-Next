@@ -1,5 +1,15 @@
 # 变更日志
 
+## 未发布 / Unreleased
+
+### Improvements
+
+- On Windows, dropping files into the workspace reuses the file list received when the drag entered the window. This avoids a freeze when the source app stalls on a second request.
+
+### 修复与改进
+
+- 修复在 Windows 上从其他应用拖入文件时，松手后可能卡住的问题。工作区复用本次拖入的文件清单，取消拖动后立即清除。
+
 ## v0.7.1 - 2026-12-21
 
 ### Improvements

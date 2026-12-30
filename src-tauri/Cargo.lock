@@ -2761,6 +2761,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "webview2-com",
+ "windows 0.61.3",
  "windows 0.62.2",
  "windows-core 0.61.2",
  "winreg",

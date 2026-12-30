@@ -260,7 +260,11 @@ fn main(){
             #[cfg(debug_assertions)]
             let dir=std::env::var_os("OFFICE_NEXT_TEST_DATA_DIR").map(std::path::PathBuf::from).unwrap_or(dir);
             std::fs::create_dir_all(&dir)?;
-            if let Some(window)=app.get_webview_window("main"){window_state::install(window,&dir);}
+            if let Some(window)=app.get_webview_window("main"){
+                #[cfg(windows)]
+                workspace_drop::native::install(&window);
+                window_state::install(window,&dir);
+            }
             let settings=settings::load(&dir).map_err(std::io::Error::other)?;
             network::init(&dir,app.handle().clone(),!settings.roots.is_empty()||!settings.model_url.is_empty(),settings.search_enabled).map_err(std::io::Error::other)?;
             let (index,rx)=Index::open(&dir).map_err(std::io::Error::other)?;workspace_rename::init(&index).map_err(std::io::Error::other)?;index.configure(&settings.roots);index.clone().spawn(rx);

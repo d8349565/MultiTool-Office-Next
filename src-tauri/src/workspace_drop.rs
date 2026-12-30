@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+pub mod native;
+
 // Only the OS can supply sources. An IPC request cannot add a path or replay a drop.
 #[derive(Default)]
 pub struct PendingDrop(Mutex<VecDeque<(Instant, Vec<PathBuf>)>>);
